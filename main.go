@@ -83,7 +83,7 @@ func run(ctx context.Context, args []string, doSchema, doContent bool) error {
 	fs := flag.NewFlagSet("metabase-omnibus", flag.ContinueOnError)
 	fs.Usage = func() { fmt.Fprint(os.Stderr, usage+"\nFlags:\n"); fs.PrintDefaults() }
 	fs.StringVar(&f.url, "url", os.Getenv("METABASE_URL"), "Metabase URL (default: $METABASE_URL)")
-	fs.StringVar(&f.out, "out", "", "output folder (default: Downloads/metabase-omnibus-<host>)")
+	fs.StringVar(&f.out, "out", "", "output folder (default: a new folder in Downloads named metabase-<host>-<date>-<time>)")
 	fs.StringVar(&f.database, "database", "", "databases by ID, name, or pattern, comma-separated; skips the picker")
 	fs.StringVar(&f.schema, "schema", "", `only schemas matching these names or patterns, e.g. "sales*"`)
 	fs.StringVar(&f.schemaFormat, "schema-format", "text", `"text" writes compact text with identical tables once; "json" writes sql-x-ray's JSON layout`)

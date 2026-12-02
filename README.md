@@ -23,7 +23,7 @@ export METABASE_API_KEY="paste-your-key-here"
 ./metabase-omnibus
 ```
 
-Pick the databases you want, and the export lands in your Downloads folder. On Windows, use `$env:METABASE_URL = "..."` and `.\metabase-omnibus.exe` instead. The sections below explain each step.
+Pick the databases you want and how to lay out the files, and the export lands in your Downloads folder. On Windows, use `$env:METABASE_URL = "..."` and `.\metabase-omnibus.exe` instead. The sections below explain each step.
 
 ---
 
@@ -45,12 +45,14 @@ MetabaseOmnibus does both jobs. It collects the whole picture, and it leaves out
 
 Go to [Releases](https://github.com/hihipy/metabase-omnibus/releases) and download the file for your computer:
 
-| Your computer | File to download |
+| Your computer | File name ends in |
 | --- | --- |
 | Windows | `windows-amd64.zip` (or `windows-arm64.zip` on an ARM laptop such as a Surface Pro X) |
 | Mac with Apple silicon (M1 and later) | `darwin-arm64.tar.gz` |
 | Mac with an Intel chip | `darwin-amd64.tar.gz` |
 | Linux | `linux-amd64.tar.gz` (or `linux-arm64.tar.gz`) |
+
+Each name starts with the version, such as `metabase-omnibus-2026.12.1-darwin-arm64.tar.gz`.
 
 Unpack it. Inside is the program, `metabase-omnibus` (`metabase-omnibus.exe` on Windows), with this README and the license. That one file is the whole tool: nothing to install, nothing running in the background.
 
@@ -146,7 +148,7 @@ To save it somewhere else, name the folder:
 
 ## Picking what to include
 
-The one question is which databases. Most people use Metabase with one database per project, team, or study, so that choice decides everything else: each database's schemas come along, and so does every collection holding questions that query it. Collections built on databases you did not pick are left out.
+The first question is which databases. Most people use Metabase with one database per project, team, or study, so that choice decides everything else: each database's schemas come along, and so does every collection holding questions that query it. Collections built on databases you did not pick are left out.
 
 Nothing starts selected. Move with the arrow keys and press **x** to select a database, marked `[x]`, or **ctrl+a** to select them all. With a long list, type **/** and part of a name to narrow it, for example `PROD`. Press **enter** to confirm, or **ctrl+c** to cancel. Enter does nothing until at least one database is selected, so an empty export cannot happen by accident. The keys are always listed at the bottom of the screen. If there is only one database, it is chosen for you.
 
@@ -165,6 +167,8 @@ To narrow further inside the databases you pick, name schemas or collections the
 ```
 
 To take everything without being asked, add `-all`. If the list does not draw properly in your terminal, add `-plain` to type your choice instead: numbers (`1,4,7-9`), names, patterns (`sales*`), or `*` for everything. Put a minus on every entry to take everything except those (`-*_test`).
+
+The second question is how to lay out the files, described under [What the finished folder looks like](#what-the-finished-folder-looks-like). `-all` and `-database` do not answer it, so add `-layout` too to run with no questions at all. With `-plain`, you answer it by typing 1 or 2.
 
 ---
 
@@ -201,7 +205,7 @@ The tool only reads. It never runs a query against your data and never changes a
 
 Three things are worth knowing before you paste these into ChatGPT or Claude.
 
-**Upload the whole folder, or only what the question needs.** Each file's name says what it holds, and each file says what it is at the top. A large Metabase splits into parts so each fits an assistant's reading capacity, and the guide says which part holds which collection or schema. For a question about one report, the guide and the part holding it are often enough. Smaller uploads cost less and leave the assistant more room to think.
+**Upload the whole folder, or only what the question needs.** Each file's name says what it holds, and each file says what it is at the top. In the split layout, a large Metabase splits into parts so each fits an assistant's reading capacity, and the guide says which part holds which collection or schema. For a question about one report, the guide and the part holding it are often enough. Smaller uploads cost less and leave the assistant more room to think. In the one-file layout, upload `everything.md`, which can be far larger than a standard chat holds.
 
 **Read the SQL before sharing it outside your organization.** Questions are exported exactly as written. If someone typed a value into a query, such as `WHERE id = 42`, that value is in the export. The tool cannot remove it without changing the SQL, so every content file says so at the top.
 
@@ -243,10 +247,10 @@ Nothing is split in this layout, and `-max-tokens` is ignored. With `-schema-for
 
 The folder's name carries your Metabase's name and the time of the export, so two exports never mix.
 
-**The guide** lists every file with its size in tokens, every database, and every question and dashboard, grouped by collection: its ID, name, type, database, the dashboards that show it, whether its SQL was written by hand or translated from the visual editor, when it last changed, and which part holds it. It also has a **Worth a Look** section:
+**The guide** lists every file with its size in tokens, every database, and every question and dashboard, grouped by collection: its ID, name, type, database, the dashboards that show it, whether its SQL was written by hand or translated from the visual editor, when it last changed, and, in the split layout, which numbered file holds it. In the one-file layout, the guide opens `everything.md` and says what follows it. It also has a **Worth a Look** section:
 
 - **Questions on a different database from their collection.** A question that queries a different database from most of its collection was often filed in the wrong place or pointed at the wrong database.
-- **Questions sharing SQL.** Questions whose SQL is the same apart from schema names, such as one template copied into a collection per study. The questions files show that SQL once, and each copy points to it, which saves room and shows which questions to change together.
+- **Questions sharing SQL.** Questions whose SQL is the same apart from schema names and spacing, such as one template copied into a collection per study. The questions show that SQL once, and each copy points to it and names the schema it reads instead, which saves room and shows which questions to change together. SQL under 200 characters is always shown in full, since pointing elsewhere would save little.
 - **Not exported.** Anything that could not be fetched, and why.
 
 **A questions file** has one section per collection, and one entry per dashboard or question:
@@ -280,11 +284,11 @@ orders  pk id
 ```
 ````
 
-A table with the same columns, types, and keys in two or more schemas, as happens when every study or client gets its own copy of the same database, is written once under **Shared Tables**, and each schema says how many of its tables are there. Tables that Metabase reports without a schema, as it does for its own Sample Database, are listed under `(no schema)`.
+A table with the same columns, types, and keys in two or more schemas, as happens when every study or client gets its own copy of the same database, is written once under **Shared Tables**, and each schema says which of its tables are there: by name when a group holds 10 or fewer of them, otherwise as a count. Tables that Metabase reports without a schema, as it does for its own Sample Database, are listed under `(no schema)`.
 
 To get the schema in the JSON layout of [sql-x-ray](https://github.com/hihipy/sql-x-ray) instead, add `-schema-format json`. Those files hold a JSON array with one document per schema, and are larger.
 
-**The catalog** holds the guide's list of questions as a spreadsheet, for Excel or a script. Any name starting with `=`, `+`, `-`, or `@` gets a leading `'`, so Excel shows it as text instead of running it as a formula. Names come from whoever wrote them in Metabase, and a spreadsheet that runs them would be a way to attack whoever opens the file.
+**The catalog** holds the guide's list of questions and dashboards as a spreadsheet, for Excel or a script, one row each. The columns are the database and its ID, the kind, the ID and label such as `Q42`, the name, the collection's ID and path, the display, whether the SQL was written by hand or translated, the question it shares SQL with, when it last changed, its dashboards, and the file that holds it. The IDs are there for a script that acts on the rows. Any value starting with `=`, `+`, `-`, `@`, a tab, or a carriage return gets a leading `'`, so Excel shows it as text instead of running it as a formula. Names come from whoever wrote them in Metabase, and a spreadsheet that runs them would be a way to attack whoever opens the file.
 
 ---
 
@@ -312,6 +316,7 @@ To get the schema in the JSON layout of [sql-x-ray](https://github.com/hihipy/sq
 | `-ca-bundle FILE` | Trust your organization's own security certificate |
 | `-workers N` | How many requests to send Metabase at once, default `4`. Lower it if your Metabase is small or busy |
 | `-timeout DURATION` | How long to wait for each answer from Metabase, default `60s` |
+| `-allow-http` | Allow a plain `http://` address, for a local test server only; your key would otherwise cross the network unencrypted |
 
 Running `./metabase-omnibus -help` prints all of this in the terminal.
 
@@ -353,14 +358,14 @@ Written in Go. The interactive list is Charm's [huh](https://github.com/charmbra
 
 ```
 metabase-omnibus/
-├── main.go                  commands, flags, sign-in, the database picker
-├── bundle.go                splitting into parts, shared tables, repeated SQL, and the Worth a Look checks
+├── main.go                  commands, flags, sign-in, the database and layout questions
+├── bundle.go                the two layouts, splitting into parts, shared tables, repeated SQL, and the Worth a Look checks
 ├── guide.go                 the guide and the catalog
 └── internal/
     ├── metabase/client.go   API client: sign-in, certificates, retries, refuses redirects and plain http
     ├── schema/              database shape: sql-x-ray's JSON layout (schema.go) and the short text layout (text.go)
     ├── content/             collections (content.go), API types (api.go), fetching (fetch.go), file text (render.go)
-    ├── ui/                  the huh list, the typed fallback, color, progress bar
+    ├── ui/                  the huh lists, the typed fallbacks, color, progress bar
     └── fakemb/fakemb.go     a fake Metabase for the tests
 ```
 
@@ -381,11 +386,11 @@ Every response from Metabase is read through a list of the fields the tool wants
 
 ### Making a release
 
-Tag a commit with a version and push the tag. This project uses dates for versions, year then month then release number, such as `2026.11.1`:
+Tag a commit with a version and push the tag. This project uses dates for versions, year then month then release number, such as `2026.12.1`:
 
 ```bash
-git tag 2026.11.1
-git push origin 2026.11.1
+git tag 2026.12.1
+git push origin 2026.12.1
 ```
 
 GitHub then runs the tests, builds the program for Windows, macOS, and Linux, attests where each file came from, and publishes them with their fingerprints on the Releases page. `metabase-omnibus version` reports the tag it was built from.
