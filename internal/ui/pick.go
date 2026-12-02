@@ -42,6 +42,39 @@ func Pick(items []Item, noun string, plain bool, out io.Writer) ([]int, error) {
 	return picked, nil
 }
 
+// Choose asks for one of options and returns its index, or -1 if the user
+// cancelled. It uses the interactive list in huh.go, and a typed number when
+// plain is set.
+func Choose(title string, options []string, plain bool, out io.Writer) (int, error) {
+	if plain {
+		return chooseTyped(title, options, os.Stdin, out)
+	}
+	return chooseList(title, options)
+}
+
+func chooseTyped(title string, options []string, in io.Reader, out io.Writer) (int, error) {
+	fmt.Fprintln(out, "\n"+title)
+	for i, o := range options {
+		fmt.Fprintf(out, "  %d %s\n", i+1, o)
+	}
+	reader := bufio.NewReader(in)
+	for {
+		fmt.Fprintf(out, "Type 1 to %d, or q to cancel.\n> ", len(options))
+		line, err := reader.ReadString('\n')
+		if err != nil && line == "" {
+			return -1, fmt.Errorf("reading choice: %w", err)
+		}
+		line = strings.TrimSpace(line)
+		if strings.EqualFold(line, "q") {
+			return -1, nil
+		}
+		if n, err := strconv.Atoi(line); err == nil && n >= 1 && n <= len(options) {
+			return n - 1, nil
+		}
+		fmt.Fprintln(out, Bad(fmt.Sprintf("%q is not a choice", line)))
+	}
+}
+
 func pickTyped(items []Item, noun string, in io.Reader, out io.Writer) ([]int, error) {
 	_, width := termSize()
 	st := newPickState(items, len(items), width)

@@ -96,7 +96,7 @@ func TestOptInText(t *testing.T) {
 func TestNativeQuestion(t *testing.T) {
 	r := export(t, Options{FieldNames: map[int]string{202: "PUBLIC.PEOPLE.STATE"}, DBNames: map[int]string{1: "Sample Database"}}, false)
 	for _, s := range []string{
-		"# [Q10] Orders by state",
+		"### [Q10] Orders by state",
 		"database Sample Database",
 		"[[AND STATE = {{state}}]]",
 		"Built on: [11] Order base",
@@ -132,7 +132,7 @@ func TestNoCompile(t *testing.T) {
 func TestDashboard(t *testing.T) {
 	r := export(t, Options{}, false)
 	for _, s := range []string{
-		"# [D3] Sales overview",
+		"### [D3] Sales overview",
 		"Filters: State (string/=)",
 		`[10] Orders by state (shown as "Orders, by state") in Our analytics > Finance > Reports`,
 		"State to variable {{state}}",
@@ -185,11 +185,11 @@ func TestItemDetails(t *testing.T) {
 	byLabel := map[string]Item{}
 	for _, it := range r.items {
 		byLabel[it.Label] = it
-		if !strings.HasPrefix(it.Markdown, "# ["+it.Label+"] ") {
+		if !strings.HasPrefix(it.Markdown, "### ["+it.Label+"] ") {
 			t.Errorf("%s does not open with its own heading", it.Label)
 		}
-		if !strings.Contains(it.Markdown, "no query results") {
-			t.Errorf("%s does not say what it is", it.Label)
+		if it.Markdown != it.Head+it.SQLBlock+it.Tail {
+			t.Errorf("%s: Markdown is not Head, SQLBlock, and Tail joined", it.Label)
 		}
 	}
 	q, m, d := byLabel["Q10"], byLabel["M11"], byLabel["D3"]
@@ -224,7 +224,7 @@ func TestOneFailureSkipsOneItem(t *testing.T) {
 			t.Errorf("skipped entry is missing details: %+v", sk)
 		}
 	}
-	if !strings.Contains(r.all, "# [Q10] Orders by state") {
+	if !strings.Contains(r.all, "### [Q10] Orders by state") {
 		t.Error("the question that could be fetched was not exported")
 	}
 }

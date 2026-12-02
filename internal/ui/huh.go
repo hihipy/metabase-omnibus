@@ -56,6 +56,25 @@ func pickList(items []Item, noun string) ([]int, error) {
 	return picked, nil
 }
 
+// chooseList shows a single-choice list built with huh. It returns the
+// chosen index, or -1 if the user cancelled.
+func chooseList(title string, options []string) (int, error) {
+	opts := make([]huh.Option[int], len(options))
+	for i, o := range options {
+		opts[i] = huh.NewOption(o, i)
+	}
+	picked := 0
+	sel := huh.NewSelect[int]().Title(title).Options(opts...).Value(&picked)
+	err := huh.NewForm(huh.NewGroup(sel)).WithTheme(pickerTheme()).Run()
+	if errors.Is(err, huh.ErrUserAborted) {
+		return -1, nil
+	}
+	if err != nil {
+		return -1, err
+	}
+	return picked, nil
+}
+
 // pickerTheme is readable without telling colours apart. Selection shows as
 // [x] against [ ] and as bold against regular weight, so colour only adds to
 // what shape already says. Error text is bold yellow, and its words carry

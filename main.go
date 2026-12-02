@@ -72,9 +72,9 @@ func main() {
 }
 
 type flags struct {
-	url, out, database, schema, collection, caBundle, schemaLayout             string
+	url, out, database, schema, collection, caBundle, schemaFormat, layout     string
 	all, plain, hidden, audit, text, personal, instance, rows, noCompile, http bool
-	workers                                                                    int
+	workers, maxTokens                                                         int
 	timeout                                                                    time.Duration
 }
 
@@ -86,7 +86,9 @@ func run(ctx context.Context, args []string, doSchema, doContent bool) error {
 	fs.StringVar(&f.out, "out", "", "output folder (default: Downloads/metabase-omnibus-<host>)")
 	fs.StringVar(&f.database, "database", "", "databases by ID, name, or pattern, comma-separated; skips the picker")
 	fs.StringVar(&f.schema, "schema", "", `only schemas matching these names or patterns, e.g. "sales*"`)
-	fs.StringVar(&f.schemaLayout, "schema-layout", "tables", `"tables" writes one file per table with an index; "single" writes one file per schema`)
+	fs.StringVar(&f.schemaFormat, "schema-format", "text", `"text" writes compact text with identical tables once; "json" writes sql-x-ray's JSON layout`)
+	fs.IntVar(&f.maxTokens, "max-tokens", 100000, "split questions and schema files at about this many tokens each; 0 never splits")
+	fs.StringVar(&f.layout, "layout", "", `"parts" splits into files of about -max-tokens each; "single" writes one Markdown file and a spreadsheet (default: ask, or parts with no terminal)`)
 	fs.StringVar(&f.collection, "collection", "", `only collections whose path matches these patterns, e.g. "*Finance*"`)
 	fs.BoolVar(&f.all, "all", false, "export every database without asking (the default when there is no terminal)")
 	fs.BoolVar(&f.plain, "plain", false, "type your choice instead of using the interactive list")
@@ -110,8 +112,14 @@ func run(ctx context.Context, args []string, doSchema, doContent bool) error {
 	if f.url == "" {
 		return errors.New("set METABASE_URL or pass -url")
 	}
-	if f.schemaLayout != "tables" && f.schemaLayout != "single" {
-		return fmt.Errorf("-schema-layout must be tables or single, not %q", f.schemaLayout)
+	if f.schemaFormat != "text" && f.schemaFormat != "json" {
+		return fmt.Errorf("-schema-format must be text or json, not %q", f.schemaFormat)
+	}
+	if f.maxTokens < 0 {
+		return fmt.Errorf("-max-tokens must be 0 or more, not %d", f.maxTokens)
+	}
+	if f.layout != "" && f.layout != "parts" && f.layout != "single" {
+		return fmt.Errorf("-layout must be parts or single, not %q", f.layout)
 	}
 	out := os.Stderr // prompts and progress
 
@@ -147,79 +155,175 @@ func run(ctx context.Context, args []string, doSchema, doContent bool) error {
 		return err
 	}
 
+	single, ok, err := chooseLayout(f, out)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		fmt.Fprintln(out, ui.Notice("cancelled, nothing written"))
+		return nil
+	}
+
 	var cat *content.Catalog
 	if doContent {
 		if cat, err = content.List(ctx, client, f.personal); err != nil {
 			return err
 		}
 	}
-	dbNames := map[int]string{}
-	for _, d := range dbs {
-		dbNames[d.ID] = d.Name
-	}
-
+	now := time.Now()
 	root := f.out
 	if root == "" {
-		root = defaultOut(client.Host(), time.Now())
+		root = defaultOut(client.Host(), now)
 	}
-	var exports []*dbExport
-	var failed []failedDB
+	bd := &bundle{schemaNames: map[int][]string{}, dbNames: map[int]string{}, single: single}
+	if f.instance {
+		bd.host = client.Host()
+	}
+	for _, d := range dbs {
+		bd.dbNames[d.ID] = d.Name
+	}
 
-	// 2. One folder per database.
+	// 2. Each database's metadata: its schemas, and the column names the
+	// questions' filters point at.
+	fieldNames := map[int]string{}
+	read := map[int]bool{}
 	for _, d := range chosen {
 		fmt.Fprintln(out, ui.Bold("\n"+d.Name))
-		ex := &dbExport{db: d, folder: safeName(d.Name)}
-		dir := filepath.Join(root, ex.folder)
-
-		// The metadata also names the column behind each question's filters.
 		meta, err := schema.FetchMetadata(ctx, client, d, f.hidden)
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
 			fmt.Fprintln(out, ui.Bad("  could not read this database, so it was skipped: "+err.Error()))
-			failed = append(failed, failedDB{d.Name, err.Error()})
+			bd.failed = append(bd.failed, failedDB{d.Name, err.Error()})
 			continue
+		}
+		read[d.ID] = true
+		for id, name := range meta.FieldNames() {
+			fieldNames[id] = name
+		}
+		info := dbInfo{db: d}
+		for _, s := range meta.Schemas() {
+			bd.schemaNames[d.ID] = append(bd.schemaNames[d.ID], s.Name)
+			if !doSchema || (f.schema != "" && !matchAny(f.schema, schemaLabel(s.Name))) {
+				continue
+			}
+			doc := schema.Build(meta, s.Name, schemaOptions(f, client.Host()))
+			bd.schemas = append(bd.schemas, schemaDoc{d, doc})
+			info.schemas++
+			info.tables += len(doc.Tables)
 		}
 		if doSchema {
-			if err := writeSchema(meta, f, client.Host(), dir, ex, out); err != nil {
-				return err
-			}
+			fmt.Fprintf(out, "  %s, %s\n", plural(info.schemas, "schema"), plural(info.tables, "table"))
 		}
-		if doContent {
-			if err := writeContent(ctx, client, cat.ForDatabase(d.ID), meta.FieldNames(), dbNames, f, dir, ex, out); err != nil {
-				return err
-			}
-		}
-		if ex.empty() {
-			continue
-		}
-		if err := ex.writeIndexes(dir); err != nil {
-			return err
-		}
-		exports = append(exports, ex)
+		bd.dbs = append(bd.dbs, info)
 	}
-
-	if len(exports) == 0 {
+	if len(read) == 0 {
 		fmt.Fprintln(out, ui.Notice("\nnothing written"))
 		return nil
 	}
-	if err := writeText(filepath.Join(root, "index.md"), rootIndex(exports, failed, client.Host(), f.instance)); err != nil {
+
+	// 3. Every question and dashboard built on the databases that were read,
+	// fetched once, so a collection that spans databases stays together.
+	if doContent {
+		cat.Restrict(read)
+		if err := exportContent(ctx, client, cat, fieldNames, bd, f, out); err != nil {
+			return err
+		}
+	}
+	if len(bd.items) == 0 && len(bd.schemas) == 0 {
+		fmt.Fprintln(out, ui.Notice("\nnothing written"))
+		return nil
+	}
+
+	// 4. Lay the files out, then write them, the guide last.
+	if err := bd.build(f.maxTokens*4, f.schemaFormat == "json"); err != nil {
 		return err
 	}
-	files, toks, skipped := 0, 0, 0
-	for _, ex := range exports {
-		files += ex.files()
-		toks += ex.tokens()
-		skipped += len(ex.skipped)
+	if err := bd.write(root); err != nil {
+		return err
 	}
-	if skipped+len(failed) > 0 {
-		fmt.Fprintln(out, ui.Notice(fmt.Sprintf("\n%s and %s could not be exported. The indexes list each one and why.",
-			plural(len(failed), "database"), plural(skipped, "item"))))
+	if n := len(bd.skipped) + len(bd.failed); n > 0 {
+		fmt.Fprintln(out, ui.Notice(fmt.Sprintf("\n%s and %s could not be exported. The guide lists each one and why.",
+			plural(len(bd.failed), "database"), plural(len(bd.skipped), "item"))))
 	}
 	fmt.Fprintln(out, ui.Good("\nWrote "+root))
-	fmt.Fprintln(out, ui.Quiet(fmt.Sprintf("%s, about %s tokens in all. Start with index.md.", plural(files, "file"), thousands(toks))))
+	start := guideName
+	if bd.single {
+		start = singleName
+	}
+	fmt.Fprintln(out, ui.Quiet(fmt.Sprintf("%s, about %s tokens in all. Start with %s.",
+		plural(bd.fileCount(), "file"), thousands(bd.totalTokens()), start)))
 	return nil
+}
+
+func schemaOptions(f flags, host string) schema.Options {
+	opt := schema.Options{IncludeDescriptions: f.text, RowCounts: f.rows}
+	if f.instance {
+		opt.Instance = host
+	}
+	return opt
+}
+
+// exportContent fetches the questions and dashboards in the collections that
+// hold any, narrowed by -collection.
+func exportContent(ctx context.Context, client *metabase.Client, cat *content.Catalog, fieldNames map[int]string,
+	bd *bundle, f flags, out io.Writer) error {
+
+	keep := map[int]bool{}
+	for _, c := range cat.Collections {
+		cards, dashes := cat.Counts(c.ID)
+		if cards+dashes > 0 && (f.collection == "" || matchAny(f.collection, c.Path)) {
+			keep[c.ID] = true
+		}
+	}
+	fmt.Fprintln(out, ui.Bold("\nQuestions and dashboards"))
+	if len(keep) == 0 {
+		fmt.Fprintln(out, ui.Quiet("  none"))
+		return nil
+	}
+	items, snippets, skipped, err := content.Export(ctx, client, cat, keep, content.Options{
+		IncludeText: f.text,
+		NoCompile:   f.noCompile,
+		FieldNames:  fieldNames,
+		DBNames:     bd.dbNames,
+		Workers:     f.workers,
+		Progress:    func(done, total int, label string) { ui.Progress(done, total, "items", label) },
+	})
+	if err != nil {
+		return err
+	}
+	bd.items, bd.snippets, bd.skipped, bd.root = items, snippets, skipped, cat.RootName()
+	q, d := bd.counts()
+	fmt.Fprintf(out, "  %s, %s\n", plural(q, "question"), plural(d, "dashboard"))
+	if len(skipped) > 0 {
+		fmt.Fprintln(out, ui.Notice(fmt.Sprintf("  %s could not be exported; the guide lists them and why", plural(len(skipped), "item"))))
+	}
+	return nil
+}
+
+// chooseLayout reports whether to write one Markdown file, taking -layout
+// when given and otherwise asking. With no terminal it splits. ok is false
+// when the user cancelled.
+func chooseLayout(f flags, out io.Writer) (single, ok bool, err error) {
+	switch {
+	case f.layout != "":
+		return f.layout == "single", true, nil
+	case !ui.Interactive():
+		return false, true, nil
+	}
+	split := fmt.Sprintf("Split for AI chats: files of about %s tokens each, give an assistant only what it needs", thousands(f.maxTokens))
+	if f.maxTokens == 0 {
+		split = "Split for AI chats: questions and schema in separate files"
+	}
+	i, err := ui.Choose("How should the files be laid out?", []string{
+		split,
+		"As few files as possible: one Markdown file and a spreadsheet, for when size does not matter",
+	}, f.plain, out)
+	if err != nil || i < 0 {
+		return false, false, err
+	}
+	return i == 1, true, nil
 }
 
 func pickDatabases(dbs []schema.Database, f flags, host string, out io.Writer) ([]schema.Database, error) {

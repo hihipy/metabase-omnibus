@@ -114,22 +114,38 @@ func TestFieldNames(t *testing.T) {
 	}
 }
 
-func TestForTable(t *testing.T) {
-	d := Build(fetch(t), "PUBLIC", Options{Instance: "mb.example.com"})
-	one := d.ForTable(d.Tables[0])
-	out := render(t, one)
-	if len(one.Tables) != 1 || one.Metadata.Table != "ORDERS" || one.Metadata.Schema != "PUBLIC" {
-		t.Errorf("one-table doc = %+v", one.Metadata)
+func TestTableText(t *testing.T) {
+	d := Build(fetch(t), "PUBLIC", Options{})
+	got := TableText(d.Tables[0], "PUBLIC")
+	want := "ORDERS  pk ID\n" +
+		"  fk USER_ID > PEOPLE.ID\n" +
+		"  cols ID BIGINT, USER_ID INTEGER, TOTAL DOUBLE PRECISION, CREATED_AT TIMESTAMP\n"
+	if got != want {
+		t.Errorf("TableText =\n%s\nwant\n%s", got, want)
 	}
-	for _, want := range []string{`"table":"ORDERS"`, `"privacy_note":"Structure only`, `"instance":"mb.example.com"`, `"foreign_keys"`} {
-		if !strings.Contains(out, want) {
-			t.Errorf("one-table file is missing %s:\n%s", want, out)
+	// The same table read from another schema names the target schema.
+	if other := TableText(d.Tables[0], "ANALYTICS"); !strings.Contains(other, "USER_ID > PUBLIC.PEOPLE.ID") {
+		t.Errorf("a foreign key into another schema should name it:\n%s", other)
+	}
+}
+
+func TestTableTextOptIns(t *testing.T) {
+	d := Build(fetch(t), "PUBLIC", Options{IncludeDescriptions: true, RowCounts: true})
+	got := TableText(d.Tables[1], "PUBLIC") // PEOPLE, with a hidden column
+	for _, want := range []string{"PEOPLE  pk ID  rows ~2500\n", "EMAIL CHARACTER VARYING (hidden)"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("TableText is missing %q:\n%s", want, got)
 		}
 	}
-	if strings.Contains(out, "limitations") || strings.Contains(out, "object_counts") {
-		t.Errorf("one-table file should leave the long notes to the index:\n%s", out)
+	if got := TableText(d.Tables[0], "PUBLIC"); !strings.Contains(got, "  about CANARY_DESCRIPTION\n") || !strings.Contains(got, "  notes TOTAL: CANARY_DESCRIPTION\n") {
+		t.Errorf("descriptions were asked for and left out:\n%s", got)
 	}
-	if !strings.Contains(render(t, d), `"limitations"`) {
-		t.Error("the whole-schema file lost its limitations note")
+}
+
+func TestQuoteName(t *testing.T) {
+	for in, want := range map[string]string{"orders": "orders", "order lines": `"order lines"`, `a"b`: `"a""b"`, "": `""`, "x.y": `"x.y"`} {
+		if got := quoteName(in); got != want {
+			t.Errorf("quoteName(%q) = %q, want %q", in, got, want)
+		}
 	}
 }

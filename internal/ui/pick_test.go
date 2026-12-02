@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"io"
 	"reflect"
 	"strings"
 	"testing"
@@ -87,5 +88,19 @@ func TestLongNamesStayDistinguishable(t *testing.T) {
 	lines := s.view("collections")
 	if !strings.Contains(lines[0], "Adverse Events") || !strings.Contains(lines[1], "Enrollment") {
 		t.Errorf("the distinguishing end of each name was cut:\n%s\n%s", lines[0], lines[1])
+	}
+}
+
+func TestChooseTyped(t *testing.T) {
+	opts := []string{"split", "single"}
+	for in, want := range map[string]int{"2\n": 1, "x\n1\n": 0, "q\n": -1, "9\n2\n": 1} {
+		var out strings.Builder
+		got, err := chooseTyped("Layout?", opts, strings.NewReader(in), &out)
+		if err != nil || got != want {
+			t.Errorf("%q: got %d, %v; want %d", in, got, err, want)
+		}
+	}
+	if _, err := chooseTyped("Layout?", opts, strings.NewReader(""), io.Discard); err == nil {
+		t.Error("end of input was not an error")
 	}
 }

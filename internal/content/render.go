@@ -1,7 +1,8 @@
 package content
 
-// Rendering: one markdown file per card and dashboard, written for a reader
-// who sees that file alone.
+// Rendering: one markdown section per card and dashboard. The export bundles
+// many sections into one file, so each opens with its own ### heading and
+// carries its collection and database, for a reader who lands on it alone.
 
 import (
 	"fmt"
@@ -11,12 +12,9 @@ import (
 	"strings"
 )
 
-// FileNote explains the export; the indexes carry it in full.
+// FileNote explains the export; the guide and every questions file carry it.
 const FileNote = "Definitions only: no query results. SQL is shown as written, so any literal typed into a query is included. " +
 	"IDs: Q question, M model, MT metric, D dashboard. SQL uses Metabase syntax: {{variable}}, [[optional clause]], {{#id}} for a saved question."
-
-// itemNote travels in every item file, so a file read on its own still says what it is.
-const itemNote = "_Definition only, no query results. SQL is shown as written, so a literal typed into a query is included._"
 
 // ---------------------------------------------------------------- render
 
@@ -42,7 +40,7 @@ func target(raw []byte, fields map[int]string) string {
 }
 
 func renderDashboard(b *strings.Builder, d apiDashboard, cat *Catalog, cardFile map[int]string, opt Options) {
-	fmt.Fprintf(b, "# [D%d] %s\n\n%s\n\n", d.ID, d.Name, itemNote)
+	fmt.Fprintf(b, "### [D%d] %s\n\n", d.ID, d.Name)
 	fmt.Fprintf(b, "Dashboard in %s.", cat.byID[intOr(d.CollectionID)].Path)
 	if opt.IncludeText && d.Description != nil && *d.Description != "" {
 		fmt.Fprintf(b, " Description: %s", oneLine(*d.Description))
@@ -121,8 +119,11 @@ func renderDashboard(b *strings.Builder, d apiDashboard, cat *Catalog, cardFile 
 	b.WriteString("\n")
 }
 
-func renderCard(b *strings.Builder, cd card, cat *Catalog, opt Options) {
-	fmt.Fprintf(b, "# [%s] %s\n\n%s\n\n", label(cd.kind, cd.ID), cd.Name, itemNote)
+// renderCard returns a card's section in three parts, so the export can
+// replace the SQL with a pointer when another card already shows the same SQL.
+func renderCard(cd card, cat *Catalog, opt Options) (head, sql, tail string) {
+	var b strings.Builder
+	fmt.Fprintf(&b, "### [%s] %s\n\n", label(cd.kind, cd.ID), cd.Name)
 	meta := []string{cd.kind + " in " + cat.byID[intOr(cd.CollectionID)].Path, "display " + cd.Display}
 	if cd.DatabaseID != nil {
 		if name, ok := opt.DBNames[*cd.DatabaseID]; ok {
@@ -134,7 +135,7 @@ func renderCard(b *strings.Builder, cd card, cat *Catalog, opt Options) {
 	}
 	b.WriteString(strings.Join(meta, ", ") + "\n")
 	if opt.IncludeText && cd.Description != nil && *cd.Description != "" {
-		fmt.Fprintf(b, "Description: %s\n", oneLine(*cd.Description))
+		fmt.Fprintf(&b, "Description: %s\n", oneLine(*cd.Description))
 	}
 	if len(cd.cardDeps) > 0 {
 		var refs []string
@@ -145,13 +146,13 @@ func renderCard(b *strings.Builder, cd card, cat *Catalog, opt Options) {
 			}
 			refs = append(refs, fmt.Sprintf("[%d] %s", id, name))
 		}
-		fmt.Fprintf(b, "Built on: %s\n", strings.Join(refs, "; "))
+		fmt.Fprintf(&b, "Built on: %s\n", strings.Join(refs, "; "))
 	}
 	if len(cd.snippets) > 0 {
-		fmt.Fprintf(b, "Snippets: %s\n", strings.Join(cd.snippets, ", "))
+		fmt.Fprintf(&b, "Snippets: %s\n", strings.Join(cd.snippets, ", "))
 	}
 	if len(cd.dashboards) > 0 {
-		fmt.Fprintf(b, "On dashboards: %s\n", strings.Join(cd.dashboards, "; "))
+		fmt.Fprintf(&b, "On dashboards: %s\n", strings.Join(cd.dashboards, "; "))
 	}
 	if len(cd.tags) > 0 {
 		var ps []string
@@ -169,37 +170,40 @@ func renderCard(b *strings.Builder, cd card, cat *Catalog, opt Options) {
 			}
 			ps = append(ps, p)
 		}
-		fmt.Fprintf(b, "Variables: %s\n", strings.Join(ps, "; "))
+		fmt.Fprintf(&b, "Variables: %s\n", strings.Join(ps, "; "))
 	}
+	head = b.String()
 
 	switch {
 	case cd.sql != "" && cd.compiled:
-		fmt.Fprintf(b, "\nSQL, compiled from the query builder:\n\n```sql\n%s\n```\n", strings.TrimRight(cd.sql, "\n "))
+		sql = fmt.Sprintf("\nSQL, compiled from the query builder:\n\n```sql\n%s\n```\n", strings.Trim(cd.sql, "\n "))
 	case cd.sql != "":
-		fmt.Fprintf(b, "\n```sql\n%s\n```\n", strings.TrimRight(cd.sql, "\n "))
+		sql = fmt.Sprintf("\n```sql\n%s\n```\n", strings.Trim(cd.sql, "\n "))
 	case cd.sqlError != "":
-		fmt.Fprintf(b, "\nSQL not available (%s). Query builder definition:\n\n```json\n%s\n```\n", cd.sqlError, cd.mbql)
+		sql = fmt.Sprintf("\nSQL not available (%s). Query builder definition:\n\n```json\n%s\n```\n", cd.sqlError, cd.mbql)
 	}
 
+	b.Reset()
 	if len(cd.ResultMetadata) > 0 {
 		var cols []string
 		for _, col := range cd.ResultMetadata {
 			cols = append(cols, col.Name+" "+strings.TrimPrefix(col.BaseType, "type/"))
 		}
-		fmt.Fprintf(b, "\nColumns: %s\n", strings.Join(cols, ", "))
+		fmt.Fprintf(&b, "\nColumns: %s\n", strings.Join(cols, ", "))
 	}
 	b.WriteString("\n")
+	return head, sql, b.String()
 }
 
 func renderSnippets(snips []apiSnippet, used map[string]bool, opt Options) string {
 	var b strings.Builder
-	b.WriteString("# SQL Snippets\n\nSnippets referenced as {{snippet: name}} by the exported questions.\n\n")
+	b.WriteString("## SQL Snippets\n\nSnippets referenced as {{snippet: name}} by the questions below.\n\n")
 	sort.Slice(snips, func(i, j int) bool { return snips[i].Name < snips[j].Name })
 	for _, s := range snips {
 		if !used[s.Name] {
 			continue
 		}
-		fmt.Fprintf(&b, "## %s\n\n", s.Name)
+		fmt.Fprintf(&b, "### %s\n\n", s.Name)
 		if opt.IncludeText && s.Description != nil && *s.Description != "" {
 			fmt.Fprintf(&b, "Description: %s\n\n", oneLine(*s.Description))
 		}

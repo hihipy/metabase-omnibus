@@ -125,7 +125,7 @@ $env:METABASE_API_KEY = "paste-your-key-here"
 .\metabase-omnibus.exe
 ```
 
-It asks one question, which databases to include, then writes a folder named for your Metabase and the time, such as `metabase-example-20261120-1925`, into your **Downloads** folder. Every run gets its own folder, so an old export is never mixed into a new one. Everything about each database you pick comes along: the shape of its tables, and every question and dashboard built on it. Every folder in it has an `index.md` listing what the folder holds and roughly how much of an AI assistant's reading capacity each file uses. Start with the one at the top.
+It asks two questions, which databases to include and how to lay out the files, then writes a folder named for your Metabase and the time, such as `metabase-example-20261120-1925`, into your **Downloads** folder. Every run gets its own folder, so an old export is never mixed into a new one. Everything about each database you pick comes along: the shape of its tables, and every question and dashboard built on it. By default the folder holds a handful of files, numbered in the order to read them, and you start with `00-START-HERE-guide.md`. The next section shows the other layout, one Markdown file.
 
 Those two `export` or `$env:` lines last until you close the window, so later runs in the same window need only the last line.
 
@@ -170,7 +170,7 @@ To take everything without being asked, add `-all`. If the list does not draw pr
 
 ## What gets exported
 
-**The shape of each database.** Schema, table, and column names, column types, primary keys, and foreign keys with the column they point to. One file per table, each in the layout of [sql-x-ray](https://github.com/hihipy/sql-x-ray) trimmed to use fewer tokens, with an index per schema.
+**The shape of each database.** Schema, table, and column names, column types, primary keys, and foreign keys with the column they point to. Written as one short block per table, or in the JSON layout of [sql-x-ray](https://github.com/hihipy/sql-x-ray) if you ask.
 
 **Every question, model, and metric.** Its name, type, database, and last update; its SQL; the variables it takes; which saved questions and snippets it builds on; which dashboards show it; and the names and types of the columns it returns. For questions built with Metabase's visual editor, Metabase translates them into SQL without running them.
 
@@ -201,7 +201,7 @@ The tool only reads. It never runs a query against your data and never changes a
 
 Three things are worth knowing before you paste these into ChatGPT or Claude.
 
-**Give it only what the question needs.** Each schema and each collection is its own file so you can. A question about one report needs that report's collection file and the schema files for the tables it reads, not your whole Metabase. Smaller files cost less and leave the assistant more room to think.
+**Upload the whole folder, or only what the question needs.** Each file's name says what it holds, and each file says what it is at the top. A large Metabase splits into parts so each fits an assistant's reading capacity, and the guide says which part holds which collection or schema. For a question about one report, the guide and the part holding it are often enough. Smaller uploads cost less and leave the assistant more room to think.
 
 **Read the SQL before sharing it outside your organization.** Questions are exported exactly as written. If someone typed a value into a query, such as `WHERE id = 42`, that value is in the export. The tool cannot remove it without changing the SQL, so every content file says so at the top.
 
@@ -215,60 +215,46 @@ These files describe the structure of a Metabase and the databases behind it: sc
 
 ## What the finished folder looks like
 
-One folder per database, and inside it one folder per collection, mirroring how your Metabase is organized. Every question and dashboard is its own file, and every folder has an index:
+After you pick databases, the tool asks which of two layouts you want. `-layout parts` or `-layout single` answers ahead of time. Without a terminal, such as in a scheduled job, it splits.
+
+**Split for AI chats**, the default, is one flat folder with a few files, numbered in the order to read them. Each name says what the file holds, from the first collection or database in it to the last:
 
 ```
 metabase-example-20261120-1925/
-├── index.md                            every database, with counts and token totals
-├── Sales DB/
-│   ├── index.md                        its schemas, its collections, and every question in a table
-│   ├── catalog.csv                     the same table of questions, for Excel or a script
-│   ├── schema/                         the shape of each schema
-│   │   ├── public/
-│   │   │   ├── index.md                every table: columns, keys, what it points to, size
-│   │   │   ├── orders.json             one file per table
-│   │   │   └── customers.json
-│   │   └── reporting/
-│   │       └── ...
-│   └── questions/
-│       ├── index.md                    what sits at the top level, and the collections below
-│       ├── Finance/
-│       │   ├── index.md                what this collection holds
-│       │   ├── D3 Sales overview.md    one file per dashboard
-│       │   ├── Q42 Revenue by region.md
-│       │   └── Board/
-│       │       ├── index.md
-│       │       └── Q57 Quarterly targets.md
-│       └── _snippets.md                SQL snippets these questions use
-└── Marketing DB/
-    └── ...
+├── 00-START-HERE-guide.md                  what every file holds, and every question listed
+├── 01-questions-finance-to-marketing.md    every dashboard and question, grouped by collection
+├── 02-questions-operations-to-sales.md
+├── 03-schema-shared-to-sales-db.md         the shape of every table in every database you picked
+├── 04-schema-warehouse.md
+└── 05-catalog.csv                          every question and dashboard as a spreadsheet row
 ```
 
-A database's `index.md` lists every question and dashboard in one table, and `catalog.csv` beside it holds the same rows for Excel or a script: its ID, name, type, collection, the dashboards that show it, whether its SQL was written by hand or translated from the visual editor, when it last changed, and its size in tokens. Each name links to its file.
+The questions and schema files split into parts of about 100,000 tokens each, which fits a standard chat with room to spare. A small Metabase fits in one part of each. To change the size, use `-max-tokens`: for example `-max-tokens 400000` for an assistant that reads more at once, or `-max-tokens 0` to never split. Parts break between collections and between schemas where they can.
 
-In `catalog.csv`, any name starting with `=`, `+`, `-`, or `@` gets a leading `'`, so Excel shows it as text instead of running it as a formula. Names come from whoever wrote them in Metabase, and a spreadsheet that runs them would be a way to attack whoever opens the file.
+**As few files as possible** puts everything in one Markdown file, for an assistant that reads a lot at once or when cost does not matter:
 
-That makes the indexes the place to start with an assistant. Give it a database's `index.md` and it can tell you which questions to read next. To ask about one report, give it that report's file and the schema files it reads.
-
-Each table is its own file, because a schema can be large: on a real clinical-trial Metabase, one schema came to about 90,000 tokens as a single file, far more than most questions need. Give an assistant the schema's `index.md` first. It lists every table with its column count, primary key, the tables it points to, and its size, so the assistant can ask for just the tables a query touches.
-
-A table file is compact JSON:
-
-```json
-{"metadata":{"tool_name":"metabase-omnibus","engine":"postgres","database":"Sales DB","schema":"public","table":"orders", ...},
-"tables":[
-{"name":"orders","primary_key":{"columns":["id"]},"foreign_keys":[{"from_columns":["customer_id"],"to_schema":"public","to_table":"customers","to_columns":["id"]}],"columns":[{"name":"id","data_type":"int8"},{"name":"customer_id","data_type":"int8"},{"name":"total","data_type":"numeric"}]}
-]}
+```
+metabase-example-20261120-1925/
+├── everything.md    the guide, then every dashboard and question, then the schema
+└── catalog.csv      every question and dashboard as a spreadsheet row
 ```
 
-To get one file per schema instead, with every table in it, add `-schema-layout single`. Tables that Metabase reports without a schema, as it does for its own Sample Database, go in a folder named `(no schema)`.
+Nothing is split in this layout, and `-max-tokens` is ignored. With `-schema-format json`, the schema is a third file, `schema.json`.
 
-A question file is Markdown:
+The folder's name carries your Metabase's name and the time of the export, so two exports never mix.
+
+**The guide** lists every file with its size in tokens, every database, and every question and dashboard, grouped by collection: its ID, name, type, database, the dashboards that show it, whether its SQL was written by hand or translated from the visual editor, when it last changed, and which part holds it. It also has a **Worth a Look** section:
+
+- **Questions on a different database from their collection.** A question that queries a different database from most of its collection was often filed in the wrong place or pointed at the wrong database.
+- **Questions sharing SQL.** Questions whose SQL is the same apart from schema names, such as one template copied into a collection per study. The questions files show that SQL once, and each copy points to it, which saves room and shows which questions to change together.
+- **Not exported.** Anything that could not be fetched, and why.
+
+**A questions file** has one section per collection, and one entry per dashboard or question:
 
 ````markdown
-# [Q42] Revenue by region
+## Our analytics > Finance
 
-_Definition only, no query results. SQL is shown as written, so a literal typed into a query is included._
+### [Q42] Revenue by region
 
 question in Our analytics > Finance, display bar, database Sales DB, updated 2026-11-10
 Built on: [17] Order base
@@ -281,6 +267,24 @@ SELECT region, SUM(total) FROM {{#17}} [[WHERE {{region}}]] GROUP BY region
 
 Columns: region Text, sum Decimal
 ````
+
+**A schema file** has one section per schema, and one short block per table: its primary key, its foreign keys, and its columns with their types.
+
+````markdown
+## Sales DB, Schema public
+
+```text
+orders  pk id
+  fk customer_id > customers.id
+  cols id int8, customer_id int8, total numeric, created_at timestamptz
+```
+````
+
+A table with the same columns, types, and keys in two or more schemas, as happens when every study or client gets its own copy of the same database, is written once under **Shared Tables**, and each schema says how many of its tables are there. Tables that Metabase reports without a schema, as it does for its own Sample Database, are listed under `(no schema)`.
+
+To get the schema in the JSON layout of [sql-x-ray](https://github.com/hihipy/sql-x-ray) instead, add `-schema-format json`. Those files hold a JSON array with one document per schema, and are larger.
+
+**The catalog** holds the guide's list of questions as a spreadsheet, for Excel or a script. Any name starting with `=`, `+`, `-`, or `@` gets a leading `'`, so Excel shows it as text instead of running it as a formula. Names come from whoever wrote them in Metabase, and a spreadsheet that runs them would be a way to attack whoever opens the file.
 
 ---
 
@@ -295,7 +299,9 @@ Columns: region Text, sum Decimal
 | `-collection LIST` | Within the chosen databases, keep only the collections whose path matches |
 | `-all` | Take every database without asking, which is also what happens with no terminal |
 | `-plain` | Type your choice instead of using the interactive list |
-| `-schema-layout single` | One file per schema instead of one per table |
+| `-max-tokens N` | Split the questions and schema files at about this many tokens each, default `100000`; `0` never splits |
+| `-layout parts` or `-layout single` | Split the export into numbered files, or put it in one Markdown file; skips the question |
+| `-schema-format json` | Write the schema in sql-x-ray's JSON layout instead of the shorter text layout |
 | `-include-descriptions` | Keep descriptions and dashboard text cards |
 | `-include-personal` | Keep people's personal collections |
 | `-include-hidden` | Keep tables and columns an admin hid in Metabase |
@@ -323,9 +329,9 @@ Only through Metabase's own API, and only to read: databases and their tables an
 
 **A hiccup is retried.** If Metabase is briefly busy or a connection drops, the tool waits and tries again, up to three more times, sooner or later as Metabase asks.
 
-**A failure skips one thing, not the run.** If a question, dashboard, or database still cannot be fetched, for example because your key cannot open it, the tool skips it, keeps going, and says so at the end. Each skipped item is listed with the reason, in a **Not Exported** table in the index above it. Nothing goes missing quietly.
+**A failure skips one thing, not the run.** If a question, dashboard, or database still cannot be fetched, for example because your key cannot open it, the tool skips it, keeps going, and says so at the end. The guide lists each skipped item with the reason. Nothing goes missing quietly.
 
-**Ctrl+C stops it** at any time. Each run writes to its own new folder, and the top-level `index.md` is written last, so a folder without one is from a run that did not finish.
+**Ctrl+C stops it** at any time. Each run writes to its own new folder, and the guide is written last, so a folder without one is from a run that did not finish. In the one-file layout, the whole Markdown file is written last.
 
 ---
 
@@ -348,11 +354,11 @@ Written in Go. The interactive list is Charm's [huh](https://github.com/charmbra
 ```
 metabase-omnibus/
 ├── main.go                  commands, flags, sign-in, the database picker
-├── export.go                writing one folder per database: schema files, one file per question
-├── index.go                 every index.md, catalog.csv, and the Not Exported lists
+├── bundle.go                splitting into parts, shared tables, repeated SQL, and the Worth a Look checks
+├── guide.go                 the guide and the catalog
 └── internal/
     ├── metabase/client.go   API client: sign-in, certificates, retries, refuses redirects and plain http
-    ├── schema/schema.go     database shape, in sql-x-ray's layout
+    ├── schema/              database shape: sql-x-ray's JSON layout (schema.go) and the short text layout (text.go)
     ├── content/             collections (content.go), API types (api.go), fetching (fetch.go), file text (render.go)
     ├── ui/                  the huh list, the typed fallback, color, progress bar
     └── fakemb/fakemb.go     a fake Metabase for the tests
@@ -362,7 +368,7 @@ metabase-omnibus/
 go test ./...
 ```
 
-The tests run against a fake Metabase built from Metabase's Sample Database, so no server or key is needed. The fake hides a marker string everywhere a real Metabase could hand back something private: value statistics, filter defaults, people's names, connection details, personal collections, and the key itself. A test fails if any marker shows up in any exported file, and the fake fails the run outright if the tool ever asks it to run a query. GitHub runs the same tests on Windows, macOS, and Linux for every change, checks the dependencies with [govulncheck](https://go.dev/doc/tutorial/govulncheck), and fuzzes the file naming, the spreadsheet escaping, and the typed picker input with random input.
+The tests run against a fake Metabase built from Metabase's Sample Database, so no server or key is needed. The fake hides a marker string everywhere a real Metabase could hand back something private: value statistics, filter defaults, people's names, connection details, personal collections, and the key itself. A test fails if any marker shows up in any exported file, and the fake fails the run outright if the tool ever asks it to run a query. GitHub runs the same tests on Windows, macOS, and Linux for every change, checks the dependencies with [govulncheck](https://go.dev/doc/tutorial/govulncheck), and fuzzes the folder naming, the spreadsheet escaping, and the typed picker input with random input.
 
 A second set of checks runs the tool against a real Metabase in Docker, the latest release and the long-term support release, on every change and every Monday. It sets the instance up from nothing, adds a question, a dashboard, and a snippet, exports, and fails if a password, key, person's name, or field value turns up in the files. To run it yourself against a throwaway Metabase:
 

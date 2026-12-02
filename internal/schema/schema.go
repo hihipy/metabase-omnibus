@@ -165,7 +165,7 @@ type DocMetadata struct {
 	Engine       string         `json:"engine"`
 	Database     string         `json:"database"`
 	Schema       string         `json:"schema"`
-	Table        string         `json:"table,omitempty"` // set in a one-table document
+	Part         string         `json:"part,omitempty"` // "2 of 3" when a schema is split across documents
 	GeneratedAt  string         `json:"generated_at"`
 	ObjectCounts map[string]int `json:"object_counts,omitempty"`
 	PrivacyNote  string         `json:"privacy_note"`
@@ -292,35 +292,12 @@ func Build(m *Metadata, schemaName string, opt Options) Doc {
 	return doc
 }
 
-// PrivacyNote and Limitations are the full notes, for a schema's index when
-// its tables are written one per file.
+// PrivacyNote and Limitations are the full notes, for the headers of the
+// files that bundle many schemas.
 const (
 	PrivacyNote = privacyNote
 	Limitations = limitations
 )
-
-// tablePrivacyNote is the short note each one-table file carries, so a file
-// read on its own still says what it is.
-const tablePrivacyNote = "Structure only: names, types, and keys. No data values."
-
-// ForTable is a one-table document: the same table object, with metadata
-// trimmed to what a single file needs. The schema's index carries the rest.
-func (d Doc) ForTable(t Table) Doc {
-	return Doc{
-		Metadata: DocMetadata{
-			ToolName:    d.Metadata.ToolName,
-			Source:      d.Metadata.Source,
-			Instance:    d.Metadata.Instance,
-			Engine:      d.Metadata.Engine,
-			Database:    d.Metadata.Database,
-			Schema:      d.Metadata.Schema,
-			Table:       t.Name,
-			GeneratedAt: d.Metadata.GeneratedAt,
-			PrivacyNote: tablePrivacyNote,
-		},
-		Tables: []Table{t},
-	}
-}
 
 // WriteDoc writes a dump as compact JSON with one table per line: no
 // indentation to pay tokens for, but still readable and diffable by line.

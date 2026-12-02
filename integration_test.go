@@ -19,7 +19,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -239,7 +238,7 @@ func TestIntegration(t *testing.T) {
 	t.Setenv("METABASE_PASSWORD", "")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	if err := run(ctx, []string{"-url", base, "-allow-http", "-all", "-out", out}, true, true); err != nil {
+	if err := run(ctx, []string{"-url", base, "-allow-http", "-all", "-layout", "parts", "-out", out}, true, true); err != nil {
 		t.Fatal(err)
 	}
 
@@ -258,49 +257,58 @@ func TestIntegration(t *testing.T) {
 	})
 	t.Logf("exported %d files", len(files))
 
-	for _, want := range []string{
-		"index.md",
-		"Sample Database/index.md",
-		"Sample Database/catalog.csv",
-		"Sample Database/questions/index.md",
-		"Sample Database/questions/_snippets.md",
-	} {
-		if _, ok := files[want]; !ok {
-			t.Errorf("missing %s", want)
+	byEnd := func(suffix string) string {
+		for name := range files {
+			if strings.HasSuffix(name, suffix) {
+				return name
+			}
+		}
+		return ""
+	}
+	guide, catalog := byEnd("-guide.md"), byEnd("-catalog.csv")
+	questions, schemaFile := "", ""
+	for name := range files {
+		switch {
+		case strings.Contains(name, "-questions"):
+			questions = name
+		case strings.Contains(name, "-schema"):
+			schemaFile = name
 		}
 	}
-
-	// Metabase reports the Sample Database's tables with no schema on some
-	// versions and PUBLIC on others, so look in whichever folder it used.
-	for _, table := range []string{"index.md", "ORDERS.json", "PRODUCTS.json"} {
-		if find(files, table, "Sample Database/schema/") == "" {
-			t.Errorf("missing Sample Database/schema/<schema>/%s", table)
-		}
-	}
-
-	if t.Failed() {
+	if guide == "" || questions == "" || schemaFile == "" || catalog == "" {
 		var names []string
 		for name := range files {
 			names = append(names, name)
 		}
 		sort.Strings(names)
-		t.Logf("files written:\n%s", strings.Join(names, "\n"))
+		t.Fatalf("want a guide, a questions file, a schema file, and a catalog; wrote:\n%s", strings.Join(names, "\n"))
+	}
+	for name := range files {
+		if strings.Contains(name, "/") {
+			t.Errorf("%s is in a subfolder; the export should be flat", name)
+		}
 	}
 
-	question := find(files, fmt.Sprintf("Q%d %s.md", card.ID, itQuestion), "Sample Database/questions/")
-	if question == "" {
-		t.Errorf("no file for question %d", card.ID)
-	} else if !strings.Contains(files[question], itSQL) {
-		t.Errorf("%s does not carry the SQL:\n%s", question, files[question])
+	// Metabase reports the Sample Database's tables with no schema on some
+	// versions and PUBLIC on others, so look for the tables, not the schema.
+	for _, table := range []string{"ORDERS  pk ID", "PRODUCTS  pk ID"} {
+		if !strings.Contains(files[schemaFile], table) {
+			t.Errorf("the schema file is missing %q", table)
+		}
 	}
-	dashboard := find(files, fmt.Sprintf("D%d %s.md", dash.ID, itDash), "Sample Database/questions/")
-	if dashboard == "" {
-		t.Errorf("no file for dashboard %d", dash.ID)
-	} else if !strings.Contains(files[dashboard], itQuestion) {
-		t.Errorf("%s does not list its card:\n%s", dashboard, files[dashboard])
+
+	q := files[questions]
+	if !strings.Contains(q, fmt.Sprintf("### [Q%d] %s", card.ID, itQuestion)) || !strings.Contains(q, itSQL) {
+		t.Errorf("the questions file does not carry question %d and its SQL:\n%s", card.ID, q)
 	}
-	if !strings.Contains(files["Sample Database/questions/_snippets.md"], itSnippet) {
-		t.Errorf("_snippets.md does not list %s", itSnippet)
+	if !strings.Contains(q, fmt.Sprintf("### [D%d] %s", dash.ID, itDash)) {
+		t.Errorf("the questions file does not carry dashboard %d:\n%s", dash.ID, q)
+	}
+	if !strings.Contains(q, "## SQL Snippets") || !strings.Contains(q, "### "+itSnippet) {
+		t.Errorf("the questions file does not list snippet %s", itSnippet)
+	}
+	if !strings.Contains(files[guide], fmt.Sprintf("| Q%d | %s |", card.ID, itQuestion)) {
+		t.Errorf("the guide does not list question %d", card.ID)
 	}
 
 	// Nothing private leaves: no credentials, no creator, no field values or
@@ -311,7 +319,7 @@ func TestIntegration(t *testing.T) {
 				t.Errorf("%s contains %q", name, secret)
 			}
 		}
-		if strings.Contains(name, "/schema/") {
+		if strings.Contains(name, "-schema-") {
 			for _, value := range []string{"Doohickey", "Gizmo", "fingerprint", "has_field_values"} {
 				if strings.Contains(body, value) {
 					t.Errorf("%s contains %q", name, value)
@@ -319,15 +327,4 @@ func TestIntegration(t *testing.T) {
 			}
 		}
 	}
-}
-
-// find returns the exported path under prefix whose last part is name, in
-// any folder below it.
-func find(files map[string]string, name, prefix string) string {
-	for p := range files {
-		if strings.HasPrefix(p, prefix) && path.Base(p) == name {
-			return p
-		}
-	}
-	return ""
 }

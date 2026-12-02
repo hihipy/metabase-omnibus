@@ -35,8 +35,8 @@ type Skipped struct {
 	Label, Name, Collection, Reason string
 }
 
-// Item is one exported question, model, metric, or dashboard: its own file,
-// plus the details an index lists about it.
+// Item is one exported question, model, metric, or dashboard: its section of
+// a questions file, plus the details the guide lists about it.
 type Item struct {
 	Collection Collection
 	Kind       string // question, model, metric, or dashboard
@@ -48,7 +48,12 @@ type Item struct {
 	SQL        string   // native, compiled, unavailable, or empty for a dashboard
 	Dashboards []string // for a question: the dashboards showing it
 	Cards      int      // for a dashboard: how many cards it holds
-	Markdown   string
+	DatabaseID int      // for a question: the database it queries, 0 when unknown
+	Markdown   string   // the whole section: Head, then SQLBlock, then Tail
+	Head       string   // heading and details
+	SQLBlock   string   // the fenced SQL, "" when there is none
+	Tail       string   // result columns
+	SQLText    string   // the SQL itself, compiled or as written
 }
 
 type card struct {
@@ -65,7 +70,7 @@ type card struct {
 }
 
 // Export fetches the chosen collections' cards and dashboards and renders each
-// as its own Markdown item, plus the SQL snippets those cards use.
+// as a Markdown section, plus the SQL snippets those cards use.
 func Export(ctx context.Context, c *metabase.Client, cat *Catalog, keep map[int]bool, opt Options) ([]Item, string, []Skipped, error) {
 	var dashList, cardList []apiListItem
 	for _, it := range cat.dashboards {
@@ -169,15 +174,18 @@ func Export(ctx context.Context, c *metabase.Client, cat *Catalog, keep map[int]
 		renderDashboard(&b, d, cat, cardPath, opt)
 		items = append(items, Item{
 			Collection: cat.byID[intOr(d.CollectionID)], Kind: "dashboard", Label: "D" + strconv.Itoa(d.ID),
-			ID: d.ID, Name: d.Name, Cards: len(d.Dashcards), Markdown: b.String(),
+			ID: d.ID, Name: d.Name, Cards: len(d.Dashcards), Markdown: b.String(), Head: b.String(),
 		})
 	}
 	for _, cd := range cards {
-		var b strings.Builder
-		renderCard(&b, cd, cat, opt)
+		head, sql, tail := renderCard(cd, cat, opt)
 		it := Item{
 			Collection: cat.byID[intOr(cd.CollectionID)], Kind: cd.kind, Label: label(cd.kind, cd.ID),
-			ID: cd.ID, Name: cd.Name, Display: cd.Display, Dashboards: cd.dashboards, Markdown: b.String(),
+			ID: cd.ID, Name: cd.Name, Display: cd.Display, Dashboards: cd.dashboards,
+			Markdown: head + sql + tail, Head: head, SQLBlock: sql, Tail: tail, SQLText: cd.sql,
+		}
+		if cd.DatabaseID != nil {
+			it.DatabaseID = *cd.DatabaseID
 		}
 		if len(cd.UpdatedAt) >= 10 {
 			it.Updated = cd.UpdatedAt[:10]

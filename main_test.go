@@ -3,16 +3,18 @@ package main
 import (
 	"context"
 	"encoding/csv"
+	"encoding/json"
 	"net/url"
 	"os"
-	"path"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"testing"
 	"time"
 	"unicode/utf8"
 
+	"github.com/hihipy/metabase-omnibus/internal/content"
 	"github.com/hihipy/metabase-omnibus/internal/fakemb"
 	"github.com/hihipy/metabase-omnibus/internal/schema"
 )
@@ -29,13 +31,18 @@ func exportAll(t *testing.T, extra ...string) (*fakemb.Server, map[string]string
 // it up to fail first.
 func exportFrom(t *testing.T, srv *fakemb.Server, extra ...string) map[string]string {
 	t.Helper()
+	return exportCmd(t, srv, true, true, extra...)
+}
+
+func exportCmd(t *testing.T, srv *fakemb.Server, doSchema, doContent bool, extra ...string) map[string]string {
+	t.Helper()
 	out := t.TempDir()
 	t.Setenv("METABASE_API_KEY", fakemb.APIKey)
 	t.Setenv("METABASE_USERNAME", "")
 	t.Setenv("METABASE_PASSWORD", "")
 
-	args := append([]string{"-url", srv.URL, "-allow-http", "-all", "-out", out}, extra...)
-	if err := run(context.Background(), args, true, true); err != nil {
+	args := append([]string{"-url", srv.URL, "-allow-http", "-all", "-layout", "parts", "-out", out}, extra...)
+	if err := run(context.Background(), args, doSchema, doContent); err != nil {
 		t.Fatal(err)
 	}
 
@@ -55,67 +62,65 @@ func exportFrom(t *testing.T, srv *fakemb.Server, extra ...string) map[string]st
 	return files
 }
 
-func TestExportLayout(t *testing.T) {
-	_, files := exportAll(t)
-	for _, want := range []string{
-		"index.md",
-		"Sample Database/index.md",
-		"Sample Database/schema/PUBLIC/index.md",
-		"Sample Database/schema/PUBLIC/ORDERS.json",
-		"Sample Database/schema/PUBLIC/PEOPLE.json",
-		"Sample Database/schema/ANALYTICS/index.md",
-		"Sample Database/schema/ANALYTICS/MONTHLY.json",
-		"Sample Database/questions/index.md",
-		"Sample Database/questions/Finance/index.md",
-		"Sample Database/questions/Finance/D3 Sales overview.md",
-		"Sample Database/questions/Finance/M11 Order base.md",
-		"Sample Database/questions/Finance/Reports/index.md",
-		"Sample Database/questions/Finance/Reports/Q10 Orders by state.md",
-		"Sample Database/questions/_snippets.md",
-	} {
-		if _, ok := files[want]; !ok {
-			t.Errorf("missing %s; wrote %v", want, keys(files))
+// file returns the one exported file whose name ends with suffix.
+func file(t *testing.T, files map[string]string, suffix string) (string, string) {
+	t.Helper()
+	var found []string
+	for name := range files {
+		if strings.HasSuffix(name, suffix) {
+			found = append(found, name)
 		}
 	}
+	if len(found) != 1 {
+		t.Fatalf("want one file ending in %s, found %v among %v", suffix, found, keys(files))
+	}
+	return found[0], files[found[0]]
+}
+
+func TestExportLayout(t *testing.T) {
+	_, files := exportAll(t)
+	want := []string{"00-START-HERE-guide.md", "01-questions-finance.md", "02-schema-sample-database.md", "03-catalog.csv"}
+	if strings.Join(keys(files), ",") != strings.Join(want, ",") {
+		t.Errorf("wrote %v, want %v", keys(files), want)
+	}
 	for name := range files {
+		if strings.Contains(name, "/") {
+			t.Errorf("%s is in a subfolder; the export should be flat", name)
+		}
 		if strings.Contains(name, "Personal") || strings.Contains(name, "CANARY") {
 			t.Errorf("wrote a file for a personal collection: %s", name)
 		}
 	}
 }
 
-var linkRe = regexp.MustCompile(`\]\(<([^>]+)>\)`)
-
-// Every file is reachable from an index, and every index link leads somewhere.
-func TestIndexesLinkEverything(t *testing.T) {
+func TestGuideListsEveryFileAndItem(t *testing.T) {
 	_, files := exportAll(t)
-	linked := map[string]bool{"index.md": true}
-	for name, body := range files {
-		if path.Base(name) != "index.md" {
-			continue
-		}
-		for _, m := range linkRe.FindAllStringSubmatch(body, -1) {
-			target := path.Clean(path.Join(path.Dir(name), m[1]))
-			if _, ok := files[target]; !ok {
-				t.Errorf("%s links to %s, which was not written", name, target)
-			}
-			linked[target] = true
+	_, guide := file(t, files, "-guide.md")
+	for name := range files {
+		if !strings.Contains(guide, "`"+name+"`") {
+			t.Errorf("the guide does not list %s", name)
 		}
 	}
-	for name := range files {
-		if !linked[name] {
-			t.Errorf("no index links to %s", name)
+	for _, want := range []string{"| D3 |", "| M11 |", "| Q10 |", "### Our analytics > Finance > Reports", "question, bar",
+		"native", "compiled", "2026-11-10", "[D3] Sales overview", "| Sample Database | h2 | 2 | 3 | 2 |"} {
+		if !strings.Contains(guide, want) {
+			t.Errorf("the guide is missing %q:\n%s", want, guide)
 		}
 	}
 }
 
-func TestDatabaseIndexListsEveryItem(t *testing.T) {
+func TestQuestionsFile(t *testing.T) {
 	_, files := exportAll(t)
-	idx := files["Sample Database/index.md"]
-	for _, want := range []string{"| D3 |", "| M11 |", "| Q10 |", "Finance > Reports", "question, bar", "native", "compiled", "2026-11-10", "[D3] Sales overview"} {
-		if !strings.Contains(idx, want) {
-			t.Errorf("database index is missing %q", want)
+	_, q := file(t, files, "01-questions-finance.md")
+	for _, want := range []string{"# Questions and Dashboards\n", content.FileNote, "## SQL Snippets",
+		"## Our analytics > Finance\n", "### [D3] Sales overview", "### [M11] Order base",
+		"## Our analytics > Finance > Reports\n", "### [Q10] Orders by state", "filters column PUBLIC.PEOPLE.STATE"} {
+		if !strings.Contains(q, want) {
+			t.Errorf("the questions file is missing %q", want)
 		}
+	}
+	if strings.Index(q, "## Our analytics > Finance\n") > strings.Index(q, "## Our analytics > Finance > Reports\n") {
+		t.Error("collections are out of order")
 	}
 }
 
@@ -123,11 +128,11 @@ func TestSkippedItemsAreListedNotLost(t *testing.T) {
 	srv := fakemb.New(t)
 	srv.Deny = map[string]int{"/api/card/10": 403}
 	files := exportFrom(t, srv)
-	idx := files["Sample Database/index.md"]
-	if !strings.Contains(idx, "## Not Exported") || !strings.Contains(idx, "| Q10 | Orders by state |") || !strings.Contains(idx, "403") {
-		t.Errorf("the database index should list the skipped question and why:\n%s", idx)
+	_, guide := file(t, files, "-guide.md")
+	if !strings.Contains(guide, "### Not Exported") || !strings.Contains(guide, "| Q10 | Orders by state |") || !strings.Contains(guide, "403") {
+		t.Errorf("the guide should list the skipped question and why:\n%s", guide)
 	}
-	if _, ok := files["Sample Database/questions/Finance/M11 Order base.md"]; !ok {
+	if _, q := file(t, files, "01-questions-finance.md"); !strings.Contains(q, "[M11] Order base") {
 		t.Error("one denied question stopped the rest of the export")
 	}
 }
@@ -135,78 +140,276 @@ func TestSkippedItemsAreListedNotLost(t *testing.T) {
 func TestUnreadableDatabaseDoesNotStopTheRun(t *testing.T) {
 	srv := fakemb.New(t)
 	srv.Deny = map[string]int{"/api/database/1/metadata": 403}
-	t.Setenv("METABASE_API_KEY", fakemb.APIKey)
-	out := t.TempDir()
-	if err := run(context.Background(), []string{"-url", srv.URL, "-allow-http", "-all", "-out", out}, true, true); err != nil {
-		t.Fatal(err)
-	}
+	files := exportFrom(t, srv)
 	// With the only database unreadable there is nothing to write, and the
 	// run still ends cleanly instead of with an error.
-	if _, err := os.Stat(filepath.Join(out, "index.md")); err == nil {
-		t.Error("an index was written for an export with nothing in it")
+	if len(files) != 0 {
+		t.Errorf("an export with nothing in it wrote %v", keys(files))
 	}
 }
 
-func TestRootIndexListsFailedDatabases(t *testing.T) {
-	ok := &dbExport{db: schema.Database{ID: 1, Name: "Sales DB", Engine: "postgres"}, folder: "Sales DB",
-		schemas: []schemaFile{{name: "public", tables: 3, bytes: 400, path: "schema/public/index.md", files: 4}}}
-	md := rootIndex([]*dbExport{ok}, []failedDB{{"Finance DB", "GET /api/database/2/metadata: HTTP 403"}}, "mb.example.com", false)
-	for _, want := range []string{"[Sales DB](<Sales DB/index.md>)", "## Not Exported", "| Finance DB | GET /api/database/2/metadata: HTTP 403 |"} {
+func TestGuideListsFailedDatabases(t *testing.T) {
+	bd := &bundle{dbNames: map[int]string{},
+		dbs:    []dbInfo{{db: schema.Database{ID: 1, Name: "Sales DB", Engine: "postgres"}, schemas: 1, tables: 3}},
+		failed: []failedDB{{"Finance DB", "GET /api/database/2/metadata: HTTP 403"}}}
+	md := bd.guide(guideName)
+	for _, want := range []string{"| Sales DB | postgres | 1 | 3 | 0 |", "| Finance DB | GET /api/database/2/metadata: HTTP 403 |"} {
 		if !strings.Contains(md, want) {
-			t.Errorf("root index is missing %q:\n%s", want, md)
+			t.Errorf("the guide is missing %q:\n%s", want, md)
 		}
 	}
 }
 
-func TestSingleSchemaLayout(t *testing.T) {
-	_, files := exportAll(t, "-schema-layout", "single")
-	if _, ok := files["Sample Database/schema/PUBLIC.json"]; !ok {
-		t.Error("-schema-layout single should write one file per schema")
-	}
-	if _, ok := files["Sample Database/schema/PUBLIC/ORDERS.json"]; ok {
-		t.Error("-schema-layout single still wrote per-table files")
-	}
-}
-
-func TestSchemaIndex(t *testing.T) {
+func TestSchemaText(t *testing.T) {
 	_, files := exportAll(t)
-	idx := files["Sample Database/schema/PUBLIC/index.md"]
-	for _, want := range []string{"# Schema PUBLIC", "2 tables", "| [ORDERS](<ORDERS.json>) | 4 | ID | PEOPLE |", "| [PEOPLE](<PEOPLE.json>) | 4 | ID |  |", "no data values"} {
-		if !strings.Contains(idx, want) {
-			t.Errorf("schema index is missing %q:\n%s", want, idx)
+	_, s := file(t, files, "-schema-sample-database.md")
+	for _, want := range []string{"# Database Schema\n", "no data values", "## Sample Database, Schema ANALYTICS",
+		"## Sample Database, Schema PUBLIC", "ORDERS  pk ID\n", "fk USER_ID > PEOPLE.ID", "MONTHLY\n  cols MONTH DATE"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("the schema file is missing %q:\n%s", want, s)
 		}
 	}
-	if !strings.Contains(files["Sample Database/index.md"], "[PUBLIC](<schema/PUBLIC/index.md>)") {
-		t.Error("the database index should link each schema to its table index")
+	if strings.Contains(s, "Shared Tables") {
+		t.Error("no table repeats, so there should be no Shared Tables group")
 	}
 }
 
-// Windows and macOS treat Orders and orders as the same file name.
-func TestTableNamesThatDifferOnlyInCase(t *testing.T) {
-	doc := schema.Doc{Metadata: schema.DocMetadata{Schema: "public", Engine: "postgres"},
-		Tables: []schema.Table{{Name: "Orders"}, {Name: "orders"}}}
-	dir := t.TempDir()
-	sf, err := writeTables(doc, dir, "Sales DB")
-	if err != nil {
-		t.Fatal(err)
+func TestSchemaJSON(t *testing.T) {
+	_, files := exportAll(t, "-schema-format", "json")
+	_, raw := file(t, files, "-schema-sample-database.json")
+	var docs []schema.Doc
+	if err := json.Unmarshal([]byte(raw), &docs); err != nil {
+		t.Fatalf("the JSON schema file does not parse: %v\n%s", err, raw)
 	}
-	if sf.files != 3 {
-		t.Errorf("wrote %d files, want two tables and an index", sf.files)
+	var names []string
+	for _, d := range docs {
+		names = append(names, d.Metadata.Schema)
 	}
-	idx, _ := os.ReadFile(filepath.Join(dir, "index.md"))
-	if !strings.Contains(string(idx), "<Orders.json>") || !strings.Contains(string(idx), "<orders (2).json>") {
-		t.Errorf("case-only table names should get distinct files:\n%s", idx)
+	if strings.Join(names, ",") != "ANALYTICS,PUBLIC" || len(docs[1].Tables) != 2 {
+		t.Errorf("schemas = %v", names)
+	}
+}
+
+func TestBadFlags(t *testing.T) {
+	srv := fakemb.New(t)
+	t.Setenv("METABASE_API_KEY", fakemb.APIKey)
+	for _, args := range [][]string{{"-schema-format", "yaml"}, {"-max-tokens", "-1"}, {"-layout", "one"}} {
+		all := append([]string{"-url", srv.URL, "-allow-http", "-all", "-out", t.TempDir()}, args...)
+		if err := run(context.Background(), all, true, true); err == nil {
+			t.Errorf("%v was accepted", args)
+		}
+	}
+}
+
+// The single layout writes one Markdown file, guide first, holding every
+// question and the schema, beside the catalog. A tiny budget does not split
+// it, and nothing is lost against the split layout.
+func TestSingleLayout(t *testing.T) {
+	_, files := exportAll(t, "-layout", "single", "-max-tokens", "20")
+	want := []string{"catalog.csv", "everything.md"}
+	if strings.Join(keys(files), ",") != strings.Join(want, ",") {
+		t.Fatalf("wrote %v, want %v", keys(files), want)
+	}
+	md := files["everything.md"]
+	g := strings.Index(md, "## Files")
+	q := strings.Index(md, "# Questions and Dashboards\n")
+	sc := strings.Index(md, "# Database Schema\n")
+	if g < 0 || q < g || sc < q {
+		t.Errorf("sections out of order or missing: guide %d, questions %d, schema %d", g, q, sc)
+	}
+	if strings.Contains(md, "Part 1 of") || strings.Contains(md, "(continued)") {
+		t.Error("single layout was split")
+	}
+	if strings.Contains(md, "| File |") {
+		t.Error("single layout guide still has a File column")
+	}
+	if !strings.Contains(md, "`catalog.csv`") {
+		t.Error("guide does not mention the catalog")
+	}
+	_, parts := exportAll(t)
+	for name, body := range parts {
+		if !strings.Contains(name, "-questions-") {
+			continue
+		}
+		for _, line := range strings.Split(body, "\n") {
+			if strings.HasPrefix(line, "### [") && !strings.Contains(md, line) {
+				t.Errorf("single layout is missing %q", line)
+			}
+		}
+	}
+	if !strings.Contains(files["catalog.csv"], ",everything.md") {
+		t.Error("catalog file column does not point at everything.md")
+	}
+}
+
+// With JSON schema the single layout keeps the schema as its own file.
+func TestSingleLayoutJSON(t *testing.T) {
+	_, files := exportAll(t, "-layout", "single", "-schema-format", "json")
+	want := []string{"catalog.csv", "everything.md", "schema.json"}
+	if strings.Join(keys(files), ",") != strings.Join(want, ",") {
+		t.Fatalf("wrote %v, want %v", keys(files), want)
+	}
+	if strings.Contains(files["everything.md"], "the database schema") {
+		t.Error("guide claims the Markdown file holds the schema")
+	}
+}
+
+// A tiny budget splits every item into its own part; each still appears
+// exactly once, the guide points at the right part, and a collection split
+// across parts repeats its heading.
+func TestSplitting(t *testing.T) {
+	_, files := exportAll(t, "-max-tokens", "20")
+	var parts []string
+	for name := range files {
+		if strings.Contains(name, "-questions-") {
+			parts = append(parts, name)
+		}
+	}
+	if len(parts) < 3 {
+		t.Fatalf("a 20-token budget wrote %d questions files", len(parts))
+	}
+	_, guide := file(t, files, "-guide.md")
+	for _, label := range []string{"D3", "M11", "Q10"} {
+		holders := 0
+		for _, p := range parts {
+			if strings.Contains(files[p], "### ["+label+"] ") {
+				holders++
+				num := fileNumber(p)
+				if !regexp.MustCompile(`\| ` + label + ` \|[^\n]*\| ` + num + ` \|\n`).MatchString(guide) {
+					t.Errorf("the guide does not place %s in part %s", label, num)
+				}
+			}
+		}
+		if holders != 1 {
+			t.Errorf("%s is in %d questions files", label, holders)
+		}
+	}
+	continued := false
+	for _, p := range parts {
+		continued = continued || strings.Contains(files[p], " (continued)\n")
+	}
+	if !continued {
+		t.Error("a collection split across parts should repeat its heading as continued")
+	}
+}
+
+func TestPack(t *testing.T) {
+	blocks := []block{{"A", "aaaa"}, {"A", "bbbb"}, {"B", "cccc"}}
+	parts, owner := pack(blocks, 0)
+	if len(parts) != 1 || strings.Join(owner2s(owner), "") != "000" {
+		t.Errorf("budget 0: %d parts, owners %v", len(parts), owner)
+	}
+	parts, owner = pack(blocks, 12)
+	if len(parts) != 3 || strings.Join(owner2s(owner), "") != "012" {
+		t.Fatalf("budget 12: %d parts, owners %v", len(parts), owner)
+	}
+	if got := parts[1].body.String(); got != "## A (continued)\n\nbbbb" {
+		t.Errorf("second part = %q", got)
+	}
+}
+
+func owner2s(o []int) []string {
+	s := make([]string, len(o))
+	for i, n := range o {
+		s[i] = string(rune('0' + n))
+	}
+	return s
+}
+
+func TestFindFolds(t *testing.T) {
+	long := " FROM %s.participant p JOIN %s.site s ON p.site_id = s.id /* " + strings.Repeat("x", minFoldBytes) + " */"
+	sql := func(s string) string { return "SELECT count(*)" + strings.ReplaceAll(long, "%s", s) }
+	items := []content.Item{
+		{Label: "Q1", Name: "Enrollment", DatabaseID: 1, SQLText: sql("s_a"), SQLBlock: "x"},
+		{Label: "Q2", Name: "Enrollment", DatabaseID: 2, SQLText: sql("s_b"), SQLBlock: "x"},
+		{Label: "Q3", Name: "Enrollment copy", DatabaseID: 1, SQLText: "  " + sql("s_a") + "\n", SQLBlock: "x"},
+		{Label: "Q4", Name: "Other", DatabaseID: 1, SQLText: sql("s_a_old"), SQLBlock: "x"},
+		{Label: "Q5", Name: "Short", DatabaseID: 1, SQLText: "SELECT 1", SQLBlock: "x"},
+		{Label: "Q6", Name: "Short", DatabaseID: 2, SQLText: "SELECT 1", SQLBlock: "x"},
+	}
+	names := map[int][]string{1: {"s_a", "s_a_old"}, 2: {"s_b"}}
+	folds := findFolds(items, names)
+	if len(folds) != 3 || folds[1].first != 0 || folds[2].first != 0 || folds[3].first != 0 {
+		t.Fatalf("folds = %+v", folds)
+	}
+	if note := foldNote(folds[1], items); note != "\nSQL: the same as [Q1] Enrollment, shown earlier, except that this one reads schema s_b where that one reads s_a.\n" {
+		t.Errorf("note = %q", note)
+	}
+	if note := foldNote(folds[2], items); note != "\nSQL: the same as [Q1] Enrollment, shown earlier.\n" {
+		t.Errorf("same-schema note = %q", note)
+	}
+	if _, ok := folds[5]; ok {
+		t.Error("short SQL was folded")
+	}
+}
+
+func TestReplaceWord(t *testing.T) {
+	for _, c := range [][4]string{
+		{"FROM s_a.t JOIN s_a_old.u", "s_a", "X", "FROM X.t JOIN s_a_old.u"},
+		{`"s_a"."t"`, "s_a", "X", `"X"."t"`},
+		{"s_a", "s_a", "X", "X"},
+		{"xs_a", "s_a", "X", "xs_a"},
+		{"abc", "", "X", "abc"},
+	} {
+		if got := replaceWord(c[0], c[1], c[2]); got != c[3] {
+			t.Errorf("replaceWord(%q, %q) = %q, want %q", c[0], c[1], got, c[3])
+		}
+	}
+}
+
+func TestFindCrossDB(t *testing.T) {
+	col := func(id int) content.Collection { return content.Collection{ID: id} }
+	items := []content.Item{
+		{Collection: col(5), DatabaseID: 1}, {Collection: col(5), DatabaseID: 1}, {Collection: col(5), DatabaseID: 1},
+		{Collection: col(5), DatabaseID: 2},
+		{Collection: col(5), Kind: "dashboard"},
+		{Collection: col(6), DatabaseID: 1}, {Collection: col(6), DatabaseID: 2}, // a tie flags nothing
+	}
+	got := findCrossDB(items)
+	if len(got) != 1 || got[0].item != 3 || got[0].usual != 1 || got[0].others != 3 {
+		t.Errorf("findCrossDB = %+v", got)
+	}
+}
+
+func TestSharedTables(t *testing.T) {
+	table := func(name string, own string) schema.Table {
+		return schema.Table{Name: name, PrimaryKey: &schema.PrimaryKey{Columns: []string{"id"}},
+			ForeignKeys: []schema.ForeignKey{{FromColumns: []string{"site_id"}, ToSchema: own, ToTable: "site", ToColumns: []string{"site_id"}}},
+			Columns:     []schema.Column{{Name: "id", DataType: "int8"}, {Name: "site_id", DataType: "int8"}}}
+	}
+	doc := func(s string, extra ...schema.Table) schema.Doc {
+		return schema.Doc{Metadata: schema.DocMetadata{Schema: s, Engine: "postgres"}, Tables: append([]schema.Table{table("query", s)}, extra...)}
+	}
+	bd := &bundle{schemas: []schemaDoc{
+		{schema.Database{ID: 1, Name: "Study A"}, doc("s_a", schema.Table{Name: "ig_ae", Columns: []schema.Column{{Name: "x", DataType: "text"}}})},
+		{schema.Database{ID: 2, Name: "Study B"}, doc("s_b")},
+	}}
+	var all strings.Builder
+	for _, bl := range bd.schemaBlocks() {
+		all.WriteString("[" + bl.section + "] " + bl.text)
+	}
+	got := all.String()
+	for _, want := range []string{
+		"[Shared Tables, Group 1] These 1 table are the same in each of: Study A (s_a); Study B (s_b).",
+		"query  pk id\n  fk site_id > site\n",
+		"[Study A, Schema s_a] Database Study A (postgres). 2 tables. 1 table listed below; the rest are in Shared Tables Group 1 (query).",
+		"ig_ae\n  cols x text",
+		"[Study B, Schema s_b] Database Study B (postgres). 1 table. 0 tables listed below",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("schema blocks are missing %q:\n%s", want, got)
+		}
+	}
+	if strings.Count(got, "query  pk id") != 1 {
+		t.Errorf("the shared table is written more than once:\n%s", got)
 	}
 }
 
 func TestCatalog(t *testing.T) {
 	_, files := exportAll(t)
-	raw, ok := files["Sample Database/catalog.csv"]
-	if !ok {
-		t.Fatal("no catalog.csv")
-	}
+	_, raw := file(t, files, "-catalog.csv")
 	if !strings.HasPrefix(raw, "\ufeff") {
-		t.Error("catalog.csv should start with a UTF-8 byte-order mark for Excel")
+		t.Error("the catalog should start with a UTF-8 byte-order mark for Excel")
 	}
 	rows, err := csv.NewReader(strings.NewReader(strings.TrimPrefix(raw, "\ufeff"))).ReadAll()
 	if err != nil {
@@ -223,12 +426,12 @@ func TestCatalog(t *testing.T) {
 		byLabel[r[4]] = r
 	}
 	q := byLabel["Q10"]
-	if q == nil || q[2] != "question" || q[6] != "6" || q[7] != "Our analytics > Finance > Reports" ||
-		q[9] != "native" || q[11] != "[D3] Sales overview" || q[12] != "questions/Finance/Reports/Q10 Orders by state.md" {
+	if q == nil || q[0] != "Sample Database" || q[1] != "1" || q[2] != "question" || q[6] != "6" ||
+		q[7] != "Our analytics > Finance > Reports" || q[9] != "native" || q[12] != "[D3] Sales overview" {
 		t.Errorf("Q10 row = %v", q)
 	}
-	if _, ok := files["Sample Database/"+q[12]]; !ok {
-		t.Errorf("catalog file column %q does not point at a written file", q[12])
+	if _, ok := files[q[13]]; !ok {
+		t.Errorf("the catalog's file column %q does not name a written file", q[13])
 	}
 }
 
@@ -261,33 +464,98 @@ func TestDefaultOut(t *testing.T) {
 	}
 }
 
+func TestSlug(t *testing.T) {
+	for in, want := range map[string]string{
+		"Lutzky-Quisinostat(PROD) - Standard Questions": "lutzky-quisinostat",
+		"20251062-Hosein(PROD) - Standard Questions":    "20251062-hosein",
+		"Schlumbrecht/George-Niraparib(PROD)":           "schlumbrecht-george",
+		"Our analytics":                                 "our-analytics",
+		"Alderuccio-Loncastuximab Tesirine(PROD)":       "alderuccio-loncastuximab",
+		"(PROD)": "",
+	} {
+		if got := slug(in); got != want {
+			t.Errorf("slug(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestRangeLabel(t *testing.T) {
+	for _, c := range []struct {
+		in   []string
+		want string
+	}{
+		{[]string{"Wang(PROD)", "Wang(PROD)"}, "wang"},
+		{[]string{"shared", "Lossos(PROD)", "Wang(PROD)"}, "shared-to-wang"},
+		{nil, ""},
+	} {
+		if got := rangeLabel(c.in); got != c.want {
+			t.Errorf("rangeLabel(%v) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+func TestTopCollection(t *testing.T) {
+	if got := topCollection("Our analytics > Finance > Reports", "Our analytics"); got != "Finance" {
+		t.Errorf("topCollection = %q", got)
+	}
+	if got := topCollection("Our analytics", "Our analytics"); got != "Our analytics" {
+		t.Errorf("topCollection of the root = %q", got)
+	}
+}
+
+func TestPartHolds(t *testing.T) {
+	got := partHolds([]string{snippetSection, "Our analytics", "Our analytics > Finance"}, "Our analytics")
+	if got != "SQL snippets, then collections Our analytics; Finance" {
+		t.Errorf("partHolds = %q", got)
+	}
+}
+
+func TestSchemaHolds(t *testing.T) {
+	got := schemaHolds([]string{"Shared Tables, Group 1", "Shared Tables, Group 2", "Shared Tables, Group 3", "A, Schema s", "B, Schema t"})
+	if got != "Shared Tables groups 1 to 3; A, Schema s; B, Schema t" {
+		t.Errorf("schemaHolds = %q", got)
+	}
+	if got := schemaHolds([]string{"Shared Tables, Group 4", "A, Schema s"}); got != "Shared Tables group 4; A, Schema s" {
+		t.Errorf("schemaHolds = %q", got)
+	}
+}
+
+func TestFileNumber(t *testing.T) {
+	for in, want := range map[string]string{"02-questions-lossos-to-lutzky.md": "02", "": ""} {
+		if got := fileNumber(in); got != want {
+			t.Errorf("fileNumber(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestSchemaAndContentCommands(t *testing.T) {
 	srv := fakemb.New(t)
-	t.Setenv("METABASE_API_KEY", fakemb.APIKey)
 	for _, c := range []struct {
 		schema, content bool
 		has, lacks      string
 	}{
-		{true, false, "schema/PUBLIC/index.md", "questions/"},
-		{false, true, "questions/index.md", "schema/"},
+		{true, false, "01-schema-sample-database.md", "-questions-"},
+		{false, true, "01-questions-finance.md", "-schema-"},
 	} {
-		out := t.TempDir()
-		if err := run(context.Background(), []string{"-url", srv.URL, "-allow-http", "-all", "-out", out}, c.schema, c.content); err != nil {
-			t.Fatal(err)
+		files := exportCmd(t, srv, c.schema, c.content)
+		var has, lacks bool
+		for name := range files {
+			has = has || strings.HasSuffix(name, c.has)
+			lacks = lacks || strings.Contains(name, c.lacks)
 		}
-		idx, _ := os.ReadFile(filepath.Join(out, "Sample Database", "index.md"))
-		if !strings.Contains(string(idx), c.has) || strings.Contains(string(idx), c.lacks) {
-			t.Errorf("schema=%v content=%v: index.md should list %s and no %s:\n%s", c.schema, c.content, c.has, c.lacks, idx)
+		if !has || lacks {
+			t.Errorf("schema=%v content=%v: want a file ending %s and none with %s: %v", c.schema, c.content, c.has, c.lacks, keys(files))
 		}
 	}
 }
 
 func TestSchemaFilter(t *testing.T) {
 	_, files := exportAll(t, "-schema", "PUB*")
-	if _, ok := files["Sample Database/schema/ANALYTICS/index.md"]; ok {
+	_, s := file(t, files, "-schema-sample-database.md")
+	if strings.Contains(s, "Schema ANALYTICS") {
 		t.Error("-schema PUB* still wrote the ANALYTICS schema")
 	}
-	if _, ok := files["Sample Database/schema/PUBLIC/index.md"]; !ok {
+	if !strings.Contains(s, "Schema PUBLIC") {
 		t.Error("-schema PUB* dropped the PUBLIC schema")
 	}
 }
@@ -301,14 +569,15 @@ func TestThousands(t *testing.T) {
 }
 
 // The whole point of the tool: nothing private leaves, whatever ends up in the
-// export. Every canary the fake planted must be absent from every file.
+// export. Every canary the fake planted must be absent from every file and
+// every file name.
 func TestNothingPrivateLeaves(t *testing.T) {
 	srv, files := exportAll(t)
 	u, _ := url.Parse(srv.URL)
-	forbidden := append([]string{u.Host, fakemb.Description, fakemb.TextCard}, fakemb.Canaries...)
+	forbidden := append([]string{u.Host, u.Hostname(), fakemb.Description, fakemb.TextCard}, fakemb.Canaries...)
 	for name, body := range files {
 		for _, c := range forbidden {
-			if strings.Contains(body, c) {
+			if strings.Contains(body, c) || strings.Contains(name, c) {
 				t.Errorf("%s contains %q", name, c)
 			}
 		}
@@ -336,14 +605,6 @@ func TestDatabaseChoiceNarrowsContent(t *testing.T) {
 	}
 }
 
-func TestFiltersNameTheirColumns(t *testing.T) {
-	_, files := exportAll(t)
-	// The schema export feeds field names to the content export in the same run.
-	if !strings.Contains(files["Sample Database/questions/Finance/Reports/Q10 Orders by state.md"], "filters column PUBLIC.PEOPLE.STATE") {
-		t.Error("the question's field filter does not name its column")
-	}
-}
-
 func TestSafeName(t *testing.T) {
 	cases := map[string]string{
 		"Sales DB":       "Sales DB",
@@ -365,6 +626,7 @@ func keys(m map[string]string) []string {
 	for k := range m {
 		out = append(out, k)
 	}
+	sort.Strings(out)
 	return out
 }
 
@@ -405,9 +667,5 @@ func TestSafeNameWindowsAndLength(t *testing.T) {
 func TestSchemaLabel(t *testing.T) {
 	if schemaLabel("") != "(no schema)" || schemaLabel("PUBLIC") != "PUBLIC" {
 		t.Errorf("schemaLabel: %q, %q", schemaLabel(""), schemaLabel("PUBLIC"))
-	}
-	doc := schema.Doc{Metadata: schema.DocMetadata{Engine: "h2"}}
-	if got := schemaIndex(doc, "Sample Database", nil); !strings.HasPrefix(got, "# Schema (no schema)\n") {
-		t.Errorf("schema index heading: %q", strings.SplitN(got, "\n", 2)[0])
 	}
 }
