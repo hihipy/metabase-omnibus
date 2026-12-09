@@ -30,16 +30,22 @@ var Canaries = []string{
 	"CANARY_KEY", "CANARY_PASSWORD", "CANARY_SESSION", // credentials
 	"CANARY_HOST", "CANARY_DBUSER", // connection details
 	"CANARY_FINGERPRINT", "CANARY_VALUE", "CANARY_SEMANTIC", // derived from data
-	"CANARY_DEFAULT",  // filter defaults
-	"CANARY_CREATOR",  // people
-	"CANARY_PERSONAL", // personal collections
+	"CANARY_DEFAULT",                  // filter defaults
+	"CANARY_CREATOR",                  // people
+	"CANARY_PERSONAL",                 // personal collections
+	"CANARY_RECIPIENT",                // who gets alerts and subscriptions
+	"CANARY_PUBLICUUID", "CANARY_URL", // public links and web addresses
 }
 
-// OptIn canaries appear only when their flag is set.
+// Free-text canaries appear unless -no-descriptions is set.
 const (
-	Description = "CANARY_DESCRIPTION" // -include-descriptions
-	TextCard    = "CANARY_TEXTCARD"    // -include-descriptions
+	Description = "CANARY_DESCRIPTION"
+	TextCard    = "CANARY_TEXTCARD"
 )
+
+// UnknownField is a field the fake sends on a card that no Metabase version
+// has, so tests can check the export names it without writing its value.
+const UnknownField = "brand_new_field"
 
 // Server is a running fake.
 type Server struct {
@@ -130,10 +136,28 @@ func (s *Server) handle(t *testing.T, w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		raw(w, collections)
+	case path == "/api/card" && r.URL.Query().Get("f") == "archived":
+		raw(w, archivedCards)
 	case path == "/api/card":
 		raw(w, cardList)
+	case path == "/api/dashboard/" && r.URL.Query().Get("f") == "archived":
+		raw(w, `[]`)
 	case path == "/api/dashboard/":
 		raw(w, dashboardList)
+	case path == "/api/segment":
+		raw(w, segments)
+	case path == "/api/alert":
+		raw(w, alerts)
+	case path == "/api/pulse":
+		raw(w, pulses)
+	case path == "/api/timeline":
+		raw(w, timelines)
+	case path == "/api/persist":
+		raw(w, `{"data":[{"card_id":11,"state":"persisted","active":true,"error":"CANARY_VALUE"}],"total":1}`)
+	case path == "/api/model-index":
+		raw(w, `[]`)
+	case path == "/api/action":
+		http.Error(w, "You don't have permissions to do that.", http.StatusForbidden)
 	case path == "/api/native-query-snippet":
 		raw(w, snippets)
 	case path == "/api/dashboard/3":
@@ -155,6 +179,8 @@ func (s *Server) handle(t *testing.T, w http.ResponseWriter, r *http.Request) {
 			raw(w, card12)
 		case "/api/card/14":
 			raw(w, card14)
+		case "/api/card/15":
+			raw(w, card15)
 		default:
 			http.NotFound(w, r)
 		}
@@ -215,11 +241,49 @@ const cardList = `[
  {"id":11,"name":"Order base","type":"model","collection_id":5,"database_id":1,"archived":false},
  {"id":14,"name":"Other database question","type":"question","collection_id":5,"database_id":2,"archived":false},
  {"id":12,"name":"CANARY_PERSONAL draft","type":"question","collection_id":10,"database_id":1,"archived":false},
+ {"id":15,"name":"Second series","type":"question","collection_id":6,"database_id":1,"archived":false},
  {"id":13,"name":"Archived question","type":"question","collection_id":5,"archived":true}
+]`
+
+const archivedCards = `[
+ {"id":13,"name":"Archived question","type":"question","collection_id":5,"database_id":1,"archived":true},
+ {"id":16,"name":"CANARY_PERSONAL archived draft","type":"question","collection_id":9,"database_id":1,"archived":true}
+]`
+
+// card15 appears on a dashboard only as a second series in card 10's chart.
+const card15 = `{"id":15,"name":"Second series","type":"question","display":"bar","collection_id":6,"database_id":1,
+ "updated_at":"2025-01-01T12:00:00Z","dataset_query":{"type":"native","database":1,"native":{"query":"SELECT 2"}}}`
+
+const segments = `[
+ {"id":1,"name":"Big orders","table_id":2,"definition":{"source-table":2,"filter":[">",["field",102,null],100]},
+  "description":"CANARY_DESCRIPTION","creator":{"common_name":"CANARY_CREATOR"},"archived":false},
+ {"id":2,"name":"Unused segment","table_id":2,"definition":{"source-table":2,"filter":["=",["field",100,null],1]},"archived":false}
+]`
+
+const alerts = `[
+ {"id":1,"archived":false,"alert_condition":"rows","card":{"id":10,"name":"Orders by state"},
+  "creator":{"common_name":"CANARY_CREATOR"},
+  "channels":[{"channel_type":"email","enabled":true,"recipients":[{"email":"CANARY_RECIPIENT@example.com"}]}]}
+]`
+
+const pulses = `[
+ {"id":2,"name":"Weekly sales","dashboard_id":3,"archived":false,"cards":[{"id":10}],
+  "channels":[{"channel_type":"slack","enabled":true,"recipients":[{"email":"CANARY_RECIPIENT@example.com"}]}]}
+]`
+
+const timelines = `[
+ {"id":1,"name":"Launches","collection_id":5,"archived":false,"description":"CANARY_DESCRIPTION",
+  "events":[{"id":1,"name":"Store opened","timestamp":"2026-03-01T00:00:00Z","time_matters":false,"archived":false}]},
+ {"id":2,"name":"CANARY_PERSONAL timeline","collection_id":9,"archived":false,"events":[]}
 ]`
 
 const card10 = `{"id":10,"name":"Orders by state","type":"question","display":"bar","collection_id":6,"database_id":1,
  "updated_at":"2026-11-10T12:00:00Z","archived":false,"description":"CANARY_DESCRIPTION",
+ "created_at":"2026-01-05T12:00:00Z","last_query_start":"2026-12-01T09:00:00Z","average_query_time":1250.5,
+ "collection_position":1,"public_uuid":"CANARY_PUBLICUUID","moderation_reviews":[{"status":"verified","most_recent":true}],
+ "last-edit-info":{"email":"CANARY_CREATOR@example.com"},"brand_new_field":"CANARY_VALUE",
+ "visualization_settings":{"column_settings":{"[\"name\",\"STATE\"]":{"column_title":"State name",
+  "click_behavior":{"type":"link","linkType":"dashboard","targetId":3}}}},
  "creator":{"common_name":"CANARY_CREATOR","email":"CANARY_CREATOR@example.com"},
  "dataset_query":{"type":"native","database":1,"native":{
   "query":"SELECT STATE, COUNT(*) FROM {{#11}} WHERE {{snippet: completed}} [[AND STATE = {{state}}]] GROUP BY STATE",
@@ -233,8 +297,8 @@ const card10 = `{"id":10,"name":"Orders by state","type":"question","display":"b
   {"name":"count","display_name":"Count","base_type":"type/BigInteger","fingerprint":{"type":{"type/Number":{"max":"CANARY_FINGERPRINT"}}}}]}`
 
 const card11 = `{"id":11,"name":"Order base","type":"model","display":"table","collection_id":5,"database_id":1,
- "updated_at":"2026-10-01T12:00:00Z","archived":false,"creator":{"common_name":"CANARY_CREATOR"},
- "dataset_query":{"type":"query","database":1,"query":{"source-table":2}},
+ "updated_at":"2026-10-01T12:00:00Z","archived":false,"creator":{"common_name":"CANARY_CREATOR"},"dashboard_count":1,
+ "dataset_query":{"type":"query","database":1,"query":{"source-table":2,"filter":["segment",1]}},
  "result_metadata":[{"name":"ID","base_type":"type/BigInteger"},{"name":"TOTAL","base_type":"type/Float"}]}`
 
 const card12 = `{"id":12,"name":"CANARY_PERSONAL draft","type":"question","display":"table","collection_id":10,"database_id":1,
@@ -252,12 +316,16 @@ const dashboardList = `[
 
 const dashboard3 = `{"id":3,"name":"Sales overview","collection_id":5,"description":"CANARY_DESCRIPTION",
  "creator":{"common_name":"CANARY_CREATOR"},
- "parameters":[{"id":"p1","name":"State","slug":"state","type":"string/=","default":["CANARY_DEFAULT"]}],
+ "parameters":[{"id":"p1","name":"State","slug":"state","type":"string/=","default":["CANARY_DEFAULT"],
+  "values_source_type":"card","values_source_config":{"card_id":11,"value_field":["field",202,null]}}],
  "tabs":[{"id":1,"name":"Main"}],
  "dashcards":[
   {"id":1,"card_id":10,"dashboard_tab_id":1,"row":0,"col":0,"size_x":12,"size_y":6,
    "parameter_mappings":[{"parameter_id":"p1","card_id":10,"target":["dimension",["template-tag","state"]]}],
+   "series":[{"id":15,"name":"Second series"}],
    "visualization_settings":{"card.title":"Orders, by state"}},
+  {"id":3,"card_id":null,"dashboard_tab_id":1,"row":8,"col":0,"size_x":6,"size_y":2,
+   "visualization_settings":{"virtual_card":{"display":"link"},"link":{"url":"https://CANARY_URL.example.com/?token=x"}}},
   {"id":2,"card_id":null,"dashboard_tab_id":1,"row":6,"col":0,"size_x":24,"size_y":2,
    "visualization_settings":{"text":"CANARY_TEXTCARD","virtual_card":{"display":"text"}}}]}`
 

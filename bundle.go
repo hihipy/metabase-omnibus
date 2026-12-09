@@ -33,7 +33,9 @@ type bundle struct {
 	schemas  []schemaDoc
 	items    []content.Item
 	skipped  []content.Skipped
-	snippets string
+	library  []content.LibItem
+	coverage *content.Coverage
+	trash    []content.Trashed
 	root     string // the root collection's name
 
 	schemaNames map[int][]string // database ID to its schema names, for folding SQL
@@ -42,6 +44,7 @@ type bundle struct {
 	// Filled in as files are written.
 	files   []outFile
 	itemOut map[int]string // index in items to the file holding it
+	libOut  map[int]string // index in library to the file holding it
 	num     int            // the last file number handed out
 	single  bool           // one Markdown file instead of parts
 	folds   map[int]fold
@@ -65,10 +68,16 @@ type outFile struct {
 	name  string
 	holds string
 	body  string
-	kind  string // questions, schema, or catalog
+	kind  string // questions, definitions, schema, or catalog
 }
 
 func (f outFile) bytes() int { return len(f.body) }
+
+// markdown reports whether the file is one of the Markdown parts, which the
+// single layout joins behind the guide.
+func (f outFile) markdown() bool {
+	return f.kind == "questions" || f.kind == "definitions" || f.kind == "schema"
+}
 
 // ---------------------------------------------------------------- splitting
 
@@ -323,9 +332,6 @@ func (bd *bundle) buildQuestions(budget int) {
 	}
 	bd.folds = findFolds(bd.items, bd.schemaNames)
 	var blocks []block
-	if bd.snippets != "" {
-		blocks = append(blocks, block{snippetSection, strings.TrimPrefix(bd.snippets, "## "+snippetSection+"\n\n")})
-	}
 	starts := make([]int, len(bd.items)) // block index of each item
 	for i, it := range bd.items {
 		text := it.Markdown
@@ -341,16 +347,15 @@ func (bd *bundle) buildQuestions(budget int) {
 	for i, p := range parts {
 		var tops []string
 		for _, sec := range p.sections {
-			if sec != snippetSection {
-				tops = append(tops, topCollection(sec, bd.root))
-			}
+			tops = append(tops, topCollection(sec, bd.root))
 		}
 		name := bd.nextName("questions", rangeLabel(tops), "md")
 		var head strings.Builder
 		fmt.Fprintf(&head, "%s%s\n\n", partTitle("Questions and Dashboards", i, len(parts)), content.FileNote)
-		head.WriteString("Sections are collections. Each question shows its database and the dashboards that use it; " +
-			"each dashboard lists its cards. A question whose SQL repeats an earlier one points to it instead of repeating it. " +
-			"The guide lists every item and the part that holds it.\n\n")
+		head.WriteString("Sections are collections. Each item is a ### heading followed by a list of labeled details " +
+			"(Kind, Collection, Dates, Usage, Status, Built on, On dashboards, Used by...), then its SQL, then its result columns. " +
+			"Each dashboard lists its cards in layout order. A question whose SQL repeats an earlier one points to it instead of repeating it. " +
+			"Shared definitions (snippets, segments, actions...) are in their own file. The guide lists every item and the part that holds it.\n\n")
 		bd.files = append(bd.files, outFile{name, partHolds(p.sections, bd.root), head.String() + p.body.String(), "questions"})
 		for j := range bd.items {
 			if owner[starts[j]] == i {
@@ -363,23 +368,40 @@ func (bd *bundle) buildQuestions(budget int) {
 // partHolds describes a questions part: its collections, with the root's
 // name dropped from each path since every path shares it.
 func partHolds(sections []string, root string) string {
-	var holds, cols []string
+	var cols []string
 	for _, s := range sections {
-		if s == snippetSection {
-			holds = append(holds, "SQL snippets")
-			continue
-		}
 		cols = append(cols, strings.TrimPrefix(s, root+" > "))
 	}
-	if len(cols) > 0 {
-		holds = append(holds, "collections "+strings.Join(cols, "; "))
-	}
-	h := strings.Join(holds, ", then ")
-	return strings.ToUpper(h[:1]) + h[1:]
+	return "Collections " + strings.Join(cols, "; ")
 }
 
-// snippetSection heads the SQL snippets, which open the first questions part.
-const snippetSection = "SQL Snippets"
+// buildLibrary writes the shared definitions, one section per kind, split
+// at the budget like the questions.
+func (bd *bundle) buildLibrary(budget int) {
+	if len(bd.library) == 0 {
+		return
+	}
+	blocks := make([]block, len(bd.library))
+	for i, l := range bd.library {
+		blocks[i] = block{content.LibraryTitle(l.Kind), l.Markdown}
+	}
+	parts, owner := pack(blocks, budget)
+	bd.libOut = map[int]string{}
+	for i, p := range parts {
+		name := bd.nextName("definitions", "", "md")
+		var head strings.Builder
+		fmt.Fprintf(&head, "%s%s\n\n", partTitle("Shared Definitions", i, len(parts)), content.FileNote)
+		head.WriteString("What people defined once for questions and dashboards to reuse. Each one lists what in this export uses it; " +
+			"\"nothing in this export\" means no exported question, dashboard, or document points at it, " +
+			"though a question in a database or collection left out of the export still could.\n\n")
+		bd.files = append(bd.files, outFile{name, strings.Join(p.sections, ", "), head.String() + p.body.String(), "definitions"})
+		for j := range bd.library {
+			if owner[j] == i {
+				bd.libOut[j] = name
+			}
+		}
+	}
+}
 
 // ---------------------------------------------------------------- schema
 
@@ -394,16 +416,55 @@ type sharedGroup struct {
 // it gives a count instead.
 const maxListedShared = 10
 
+// minCommonNote is how many tables must carry the same column note before it
+// is written once under Common Column Notes instead of in each table.
+const minCommonNote = 3
+
+const commonNotesSection = "Common Column Notes"
+
 // schemaBlocks lays out every schema as text. A table with the same columns,
 // types, and keys in two or more schemas goes in a Shared Tables group once,
 // and each schema lists it by name.
 func (bd *bundle) schemaBlocks() []block {
+	// Column notes that repeat across many tables, such as "an identifier
+	// for the related study" on every table with a study column, are
+	// written once at the top instead of in every table.
+	noteCount := map[string]int{}
+	var noteOrder []string
+	for _, sd := range bd.schemas {
+		for _, t := range sd.doc.Tables {
+			for _, c := range t.Columns {
+				if k := schema.NoteKey(c, t.Name, sd.doc.Metadata.Schema); k != "" {
+					if noteCount[k] == 0 {
+						noteOrder = append(noteOrder, k)
+					}
+					noteCount[k]++
+				}
+			}
+		}
+	}
+	common := map[string]bool{}
+	var commonList []string
+	for _, k := range noteOrder {
+		if noteCount[k] >= minCommonNote {
+			common[k] = true
+			commonList = append(commonList, k)
+		}
+	}
+	sort.Strings(commonList)
+
+	// A table's text, with its schema's quoted name masked so the same
+	// table in two schemas compares equal even when its notes name the schema.
+	tableText := func(t schema.Table, own string) string {
+		return schema.MaskNames(schema.TableTextSkipping(t, own, common), "", own)
+	}
+
 	type loc struct{ db, schema string }
 	byText := map[string][]loc{}
 	var order []string
 	for _, sd := range bd.schemas {
 		for _, t := range sd.doc.Tables {
-			text := schema.TableText(t, sd.doc.Metadata.Schema)
+			text := tableText(t, sd.doc.Metadata.Schema)
 			if _, ok := byText[text]; !ok {
 				order = append(order, text)
 			}
@@ -435,12 +496,30 @@ func (bd *bundle) schemaBlocks() []block {
 	}
 	groupNum := map[string]int{}
 	var blocks []block
+	if len(commonList) > 0 {
+		blocks = append(blocks, block{commonNotesSection, fmt.Sprintf("These %s each appear on %d or more tables, so they are written once here "+
+			"and left out of each table's notes. A column with one of these names has this note unless its table gives another. "+
+			"\"{table}\" and \"{schema}\" stand for the table and schema the column is in.\n\n",
+			plural(len(commonList), "column note"), minCommonNote)})
+		var b strings.Builder
+		for _, k := range commonList {
+			b.WriteString("- " + k + "\n")
+		}
+		blocks = append(blocks, block{commonNotesSection, b.String() + "\n"})
+	}
 	for i, key := range groupOrder {
 		g := groups[key]
 		groupNum[key] = i + 1
 		section := fmt.Sprintf("Shared Tables, Group %d", i+1)
-		blocks = append(blocks, block{section, fmt.Sprintf("These %s are the same in each of: %s.\n\n",
-			plural(len(g.tables), "table"), strings.Join(g.where, "; "))})
+		masked := ""
+		for _, text := range g.tables {
+			if strings.Contains(text, `"{schema}"`) {
+				masked = ` "{schema}" stands for each one's schema.`
+				break
+			}
+		}
+		blocks = append(blocks, block{section, fmt.Sprintf("These %s are the same in each of: %s.%s\n\n",
+			plural(len(g.tables), "table"), strings.Join(g.where, "; "), masked)})
 		for _, text := range g.tables {
 			blocks = append(blocks, block{section, "```text\n" + strings.TrimSuffix(text, "\n") + "\n```\n\n"})
 		}
@@ -451,12 +530,12 @@ func (bd *bundle) schemaBlocks() []block {
 		var own []string
 		shared := map[string][]string{} // group key to the names of this schema's tables it holds
 		for _, t := range sd.doc.Tables {
-			text := schema.TableText(t, sd.doc.Metadata.Schema)
+			text := tableText(t, sd.doc.Metadata.Schema)
 			if key, ok := groupOf[text]; ok {
 				shared[key] = append(shared[key], t.Name)
 				continue
 			}
-			own = append(own, text)
+			own = append(own, schema.TableTextSkipping(t, sd.doc.Metadata.Schema, common))
 		}
 		intro := fmt.Sprintf("Database %s (%s). %s.", sd.db.Name, sd.doc.Metadata.Engine, plural(len(sd.doc.Tables), "table"))
 		if len(shared) > 0 {
@@ -500,7 +579,7 @@ func (bd *bundle) buildSchemaText(budget int) {
 func schemaOwners(sections []string) []string {
 	out := make([]string, len(sections))
 	for i, s := range sections {
-		if strings.HasPrefix(s, "Shared Tables") {
+		if strings.HasPrefix(s, "Shared Tables") || s == commonNotesSection {
 			out[i] = "shared"
 			continue
 		}
@@ -718,6 +797,7 @@ func (bd *bundle) build(budget int, schemaJSON bool) error {
 		budget = 0
 	}
 	bd.buildQuestions(budget)
+	bd.buildLibrary(budget)
 	if schemaJSON {
 		if err := bd.buildSchemaJSON(budget); err != nil {
 			return err
@@ -728,6 +808,9 @@ func (bd *bundle) build(budget int, schemaJSON bool) error {
 	if bd.single {
 		for i := range bd.itemOut {
 			bd.itemOut[i] = singleName
+		}
+		for i := range bd.libOut {
+			bd.libOut[i] = singleName
 		}
 	}
 	bd.buildCatalog()
@@ -749,7 +832,7 @@ func (bd *bundle) write(dir string) error {
 	var md strings.Builder
 	var rest []outFile
 	for _, f := range bd.files {
-		if f.kind == "questions" || f.kind == "schema" {
+		if f.markdown() {
 			md.WriteString("\n" + f.body)
 			continue
 		}
@@ -779,7 +862,7 @@ func (bd *bundle) fileCount() int {
 	}
 	n := 1
 	for _, f := range bd.files {
-		if f.kind != "questions" && f.kind != "schema" {
+		if !f.markdown() {
 			n++
 		}
 	}

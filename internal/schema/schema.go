@@ -43,6 +43,7 @@ type apiMetadata struct {
 }
 
 type apiTable struct {
+	ID                int        `json:"id"`
 	Schema            string     `json:"schema"`
 	Name              string     `json:"name"`
 	Description       *string    `json:"description"`
@@ -125,6 +126,20 @@ func (m *Metadata) Schemas() []SchemaCount {
 
 // FieldNames maps every Metabase field ID in the database to schema.table.column,
 // so the content export can name the column a filter points at.
+// TableNames maps each table's Metabase ID to schema.table, so a segment or
+// measure can name the table it filters.
+func (m *Metadata) TableNames() map[int]string {
+	out := map[int]string{}
+	for _, t := range m.tables {
+		name := t.Name
+		if t.Schema != "" {
+			name = t.Schema + "." + t.Name
+		}
+		out[t.ID] = name
+	}
+	return out
+}
+
 func (m *Metadata) FieldNames() map[int]string {
 	out := map[int]string{}
 	for _, t := range m.tables {

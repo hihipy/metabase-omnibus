@@ -10,12 +10,13 @@ import (
 )
 
 type run struct {
-	srv      *fakemb.Server
-	cat      *Catalog
-	items    []Item
-	skipped  []Skipped
-	snippets string
-	all      string // every file and the snippets, joined, for scanning
+	srv     *fakemb.Server
+	cat     *Catalog
+	res     *Result
+	items   []Item
+	skipped []Skipped
+	library string // every shared definition, joined
+	all     string // every item and definition, joined, for scanning
 }
 
 func export(t *testing.T, opt Options, personal bool) run {
@@ -43,16 +44,19 @@ func exportWith(t *testing.T, srv *fakemb.Server, opt Options, personal bool, db
 	for _, col := range cat.Collections {
 		keep[col.ID] = true
 	}
-	items, snippets, skipped, err := Export(context.Background(), c, cat, keep, opt)
+	res, err := Export(context.Background(), c, cat, keep, opt)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var b strings.Builder
-	for _, it := range items {
+	var b, lib strings.Builder
+	for _, it := range res.Items {
 		b.WriteString(it.Markdown)
 	}
-	b.WriteString(snippets)
-	return run{srv, cat, items, skipped, snippets, b.String()}
+	for _, l := range res.Library {
+		lib.WriteString(l.Markdown)
+	}
+	b.WriteString(lib.String())
+	return run{srv, cat, res, res.Items, res.Skipped, lib.String(), b.String()}
 }
 
 func TestCollectionsSkipPersonalAndArchived(t *testing.T) {
@@ -70,25 +74,25 @@ func TestCollectionsSkipPersonalAndArchived(t *testing.T) {
 	}
 }
 
-func TestPrivacyDefaults(t *testing.T) {
+func TestNoDescriptions(t *testing.T) {
 	r := export(t, Options{}, false)
 	for _, c := range append(fakemb.Canaries, fakemb.Description, fakemb.TextCard) {
 		if strings.Contains(r.all, c) {
-			t.Errorf("default export contains %s", c)
+			t.Errorf("export without free text contains %s", c)
 		}
 	}
 }
 
-func TestOptInText(t *testing.T) {
+func TestDescriptions(t *testing.T) {
 	r := export(t, Options{IncludeText: true}, false)
 	for _, s := range []string{fakemb.Description, fakemb.TextCard} {
 		if !strings.Contains(r.all, s) {
-			t.Errorf("-include-descriptions export is missing %s", s)
+			t.Errorf("export with free text is missing %s", s)
 		}
 	}
 	for _, c := range fakemb.Canaries {
 		if strings.Contains(r.all, c) {
-			t.Errorf("an opt-in must never unlock %s", c)
+			t.Errorf("free text must never unlock %s", c)
 		}
 	}
 }
@@ -97,13 +101,19 @@ func TestNativeQuestion(t *testing.T) {
 	r := export(t, Options{FieldNames: map[int]string{202: "PUBLIC.PEOPLE.STATE"}, DBNames: map[int]string{1: "Sample Database"}}, false)
 	for _, s := range []string{
 		"### [Q10] Orders by state",
-		"database Sample Database",
+		"- Database: Sample Database",
 		"[[AND STATE = {{state}}]]",
-		"Built on: [11] Order base",
-		"Snippets: completed",
-		"On dashboards: [D3] Sales overview",
+		"- Built on: [M11] Order base",
+		"- Snippets: completed",
+		"- On dashboards: [D3] Sales overview",
 		"{{state}} string/=, filters column PUBLIC.PEOPLE.STATE",
-		"Columns: STATE Text, count BigInteger",
+		"Result columns: STATE Text, count BigInteger",
+		"- Dates: created 2026-01-05, updated 2026-11-10, last run 2026-12-01",
+		"average query time 1.3 s",
+		"1 alert",
+		"- Status: verified; pinned in its collection; shared by public link",
+		`STATE as "State name"`,
+		"- Click: STATE opens [D3] Sales overview",
 	} {
 		if !strings.Contains(r.all, s) {
 			t.Errorf("export is missing %q", s)
@@ -133,10 +143,14 @@ func TestDashboard(t *testing.T) {
 	r := export(t, Options{}, false)
 	for _, s := range []string{
 		"### [D3] Sales overview",
-		"Filters: State (string/=)",
-		`[10] Orders by state (shown as "Orders, by state") in Our analytics > Finance > Reports`,
+		"- Filters: State (string/=, values from [M11] Order base)",
+		`[Q10] Orders by state (shown as "Orders, by state") in Our analytics > Finance > Reports`,
+		"Combined in one chart with [Q15] Second series",
 		"State to variable {{state}}",
-		"text card: (text left out",
+		"text card: (left out",
+		"link card that opens a web address (not written)",
+		"- Subscriptions: 1",
+		"- Used by: linked from [Q10] Orders by state, by a click",
 	} {
 		if !strings.Contains(r.all, s) {
 			t.Errorf("dashboard is missing %q", s)
@@ -144,10 +158,87 @@ func TestDashboard(t *testing.T) {
 	}
 }
 
-func TestOnlyUsedSnippets(t *testing.T) {
+func TestLibrary(t *testing.T) {
+	r := export(t, Options{FieldNames: map[int]string{102: "PUBLIC.ORDERS.TOTAL"}, TableNames: map[int]string{2: "PUBLIC.ORDERS"}}, false)
+	for _, s := range []string{
+		"### [SN1] completed", "STATUS = 'complete'", "- Used by: [Q10] Orders by state",
+		"### [SN2] unused", "- Used by: nothing in this export",
+		"### [SG1] Big orders", "segment on table PUBLIC.ORDERS", `[">",["field","PUBLIC.ORDERS.TOTAL"`, "- Used by: [M11] Order base",
+		"### [SG2] Unused segment",
+		"### [TL1] Launches", "- 2026-03-01: Store opened",
+	} {
+		if !strings.Contains(r.library, s) {
+			t.Errorf("library is missing %q", s)
+		}
+	}
+	if strings.Contains(r.library, "CANARY_PERSONAL") {
+		t.Error("a timeline in a personal collection was exported")
+	}
+	unused := map[string]bool{}
+	for _, l := range r.res.Library {
+		if !l.InUse() {
+			unused[l.Label] = true
+		}
+	}
+	if !unused["SN2"] || !unused["SG2"] || unused["SN1"] || unused["SG1"] || unused["TL1"] {
+		t.Errorf("unused definitions = %v, want SN2 and SG2", unused)
+	}
+}
+
+func TestUsage(t *testing.T) {
 	r := export(t, Options{}, false)
-	if !strings.Contains(r.snippets, "STATUS = 'complete'") || strings.Contains(r.snippets, "## unused") {
-		t.Errorf("snippets file:\n%s", r.snippets)
+	byLabel := map[string]Item{}
+	for _, it := range r.items {
+		byLabel[it.Label] = it
+	}
+	if q := byLabel["Q15"]; !q.InUse() || !strings.Contains(strings.Join(q.Dashboards, ";"), "combined into another card's chart") {
+		t.Errorf("a question shown only as a second series must count as on its dashboard: %+v", q.Dashboards)
+	}
+	if m := byLabel["M11"]; !strings.Contains(m.Markdown, "- Uses definitions: [SG1] Big orders") || !strings.Contains(m.Markdown, "supplies the values of filter") || !strings.Contains(m.Markdown, "saved as a table in the database") {
+		t.Errorf("M11 is missing its filter-source use or its persisted status:\n%s", m.Markdown)
+	}
+	if m := byLabel["M11"]; !strings.Contains(m.Markdown, "on 1 dashboard outside this export") {
+		t.Errorf("M11 sits on a dashboard in a personal collection, which should count as a use:\n%s", m.Markdown)
+	}
+	if q := byLabel["Q10"]; q.Alerts != 1 || q.LastRun != "2026-12-01" {
+		t.Errorf("Q10 alerts = %d, last run = %q", q.Alerts, q.LastRun)
+	}
+	if d := byLabel["D3"]; d.Alerts != 1 {
+		t.Errorf("D3 subscriptions = %d, want 1", d.Alerts)
+	}
+}
+
+func TestCoverage(t *testing.T) {
+	r := export(t, Options{}, false)
+	got := map[string]string{}
+	for _, e := range r.res.Coverage.Endpoints() {
+		got[e.Path] = e.Result
+	}
+	for path, want := range map[string]string{
+		"/api/action":          "these credentials may not read it",
+		"/api/notification":    "not in this Metabase version",
+		"/api/segment":         "2 items read",
+		"/api/card?f=archived": "2 items read",
+	} {
+		if got[path] != want {
+			t.Errorf("coverage for %s = %q, want %q", path, got[path], want)
+		}
+	}
+	found := false
+	for _, u := range r.res.Coverage.Unknown() {
+		if u.Kind == "card" && u.Field == fakemb.UnknownField {
+			found = true
+		}
+		if u.Field == "last-edit-info" || u.Field == "creator" {
+			t.Errorf("%s is withheld on purpose, not unknown", u.Field)
+		}
+	}
+	if !found {
+		t.Errorf("unknown fields = %+v, want %s on card", r.res.Coverage.Unknown(), fakemb.UnknownField)
+	}
+	trash := r.cat.Trash()
+	if len(trash) != 1 || trash[0].Label != "Q13" {
+		t.Errorf("trash = %+v, want Q13", trash)
 	}
 }
 
@@ -200,7 +291,7 @@ func TestItemDetails(t *testing.T) {
 	if m.Kind != "model" || m.SQL != "compiled" {
 		t.Errorf("M11 = %+v", m)
 	}
-	if d.Kind != "dashboard" || d.Cards != 2 {
+	if d.Kind != "dashboard" || d.Cards != 3 {
 		t.Errorf("D3 = %+v", d)
 	}
 	if r.items[0].Label != "D3" {

@@ -79,7 +79,7 @@ func file(t *testing.T, files map[string]string, suffix string) (string, string)
 
 func TestExportLayout(t *testing.T) {
 	_, files := exportAll(t)
-	want := []string{"00-START-HERE-guide.md", "01-questions-finance.md", "02-schema-sample-database.md", "03-catalog.csv"}
+	want := []string{"00-START-HERE-guide.md", "01-questions-finance.md", "02-definitions.md", "03-schema-sample-database.md", "04-catalog.csv"}
 	if strings.Join(keys(files), ",") != strings.Join(want, ",") {
 		t.Errorf("wrote %v, want %v", keys(files), want)
 	}
@@ -102,7 +102,10 @@ func TestGuideListsEveryFileAndItem(t *testing.T) {
 		}
 	}
 	for _, want := range []string{"| D3 |", "| M11 |", "| Q10 |", "### Our analytics > Finance > Reports", "question, bar",
-		"native", "compiled", "2026-11-10", "[D3] Sales overview", "| Sample Database | h2 | 2 | 3 | 2 |"} {
+		"native", "compiled", "2026-11-10", "| Q10 | Orders by state | question, bar | Sample Database | D3 |",
+		"| Sample Database | h2 | 2 | 3 | 3 |", "## Summary", "| SN2 | unused | snippet |", "### In the Trash", "| Q13 | Archived question |",
+		"## What This Export Could and Could Not See", "| `/api/action` | model actions | these credentials may not read it |",
+		"| card | `" + fakemb.UnknownField + "` | 1 of 3 |"} {
 		if !strings.Contains(guide, want) {
 			t.Errorf("the guide is missing %q:\n%s", want, guide)
 		}
@@ -112,7 +115,7 @@ func TestGuideListsEveryFileAndItem(t *testing.T) {
 func TestQuestionsFile(t *testing.T) {
 	_, files := exportAll(t)
 	_, q := file(t, files, "01-questions-finance.md")
-	for _, want := range []string{"# Questions and Dashboards\n", content.FileNote, "## SQL Snippets",
+	for _, want := range []string{"# Questions and Dashboards\n", content.FileNote,
 		"## Our analytics > Finance\n", "### [D3] Sales overview", "### [M11] Order base",
 		"## Our analytics > Finance > Reports\n", "### [Q10] Orders by state", "filters column PUBLIC.PEOPLE.STATE"} {
 		if !strings.Contains(q, want) {
@@ -121,6 +124,16 @@ func TestQuestionsFile(t *testing.T) {
 	}
 	if strings.Index(q, "## Our analytics > Finance\n") > strings.Index(q, "## Our analytics > Finance > Reports\n") {
 		t.Error("collections are out of order")
+	}
+	_, d := file(t, files, "02-definitions.md")
+	for _, want := range []string{"# Shared Definitions\n", "## SQL Snippets\n", "### [SN1] completed", "## Segments\n",
+		"### [SG1] Big orders", "## Timelines\n"} {
+		if !strings.Contains(d, want) {
+			t.Errorf("the definitions file is missing %q", want)
+		}
+	}
+	if strings.Contains(q, "## SQL Snippets") {
+		t.Error("snippets belong in the definitions file, not the questions file")
 	}
 }
 
@@ -405,6 +418,45 @@ func TestSharedTables(t *testing.T) {
 	}
 }
 
+// OpenClinica Insight-style notes: the same note on many tables, naming the
+// table and schema in SQL quotes.
+func TestCommonColumnNotes(t *testing.T) {
+	note := func(tbl, s string) string {
+		return `The related Study. SQL column name: "` + s + `"."` + tbl + `"."study_id"`
+	}
+	table := func(name, s string, own string) schema.Table {
+		return schema.Table{Name: name, Description: `Table "` + s + `"."` + name + `"`, Columns: []schema.Column{
+			{Name: "study_id", DataType: "int8", Description: note(name, s)},
+			{Name: own, DataType: "text", Description: "Only on " + name},
+		}}
+	}
+	doc := func(s string, tables ...schema.Table) schema.Doc {
+		return schema.Doc{Metadata: schema.DocMetadata{Schema: s, Engine: "postgres"}, Tables: tables}
+	}
+	bd := &bundle{schemas: []schemaDoc{
+		{schema.Database{ID: 1, Name: "Study A"}, doc("s_a", table("site", "s_a", "site_name"), table("ig_ae", "s_a", "ae_term"))},
+		{schema.Database{ID: 2, Name: "Study B"}, doc("s_b", table("site", "s_b", "site_name"))},
+	}}
+	var all strings.Builder
+	for _, bl := range bd.schemaBlocks() {
+		all.WriteString("[" + bl.section + "] " + bl.text)
+	}
+	got := all.String()
+	for _, want := range []string{
+		`[Common Column Notes] - study_id: The related Study. SQL column name: "{schema}"."{table}"."study_id"`,
+		`[Shared Tables, Group 1] These 1 table are the same in each of: Study A (s_a); Study B (s_b). "{schema}" stands for each one's schema.`,
+		`about Table "{schema}"."site"`,
+		`ig_ae`, `about Table "s_a"."ig_ae"`, "notes ae_term: Only on ig_ae",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("schema blocks are missing %q:\n%s", want, got)
+		}
+	}
+	if strings.Count(got, "The related Study") != 1 {
+		t.Errorf("the common note is written more than once:\n%s", got)
+	}
+}
+
 func TestCatalog(t *testing.T) {
 	_, files := exportAll(t)
 	_, raw := file(t, files, "-catalog.csv")
@@ -418,8 +470,8 @@ func TestCatalog(t *testing.T) {
 	if strings.Join(rows[0], ",") != strings.Join(catalogHeader, ",") {
 		t.Errorf("header = %v", rows[0])
 	}
-	if len(rows) != 4 { // header plus D3, M11, Q10
-		t.Fatalf("got %d rows, want a header and 3 items:\n%s", len(rows), raw)
+	if len(rows) != 5 { // header plus D3, M11, Q10, Q15
+		t.Fatalf("got %d rows, want a header and 4 items:\n%s", len(rows), raw)
 	}
 	byLabel := map[string][]string{}
 	for _, r := range rows[1:] {
@@ -427,11 +479,12 @@ func TestCatalog(t *testing.T) {
 	}
 	q := byLabel["Q10"]
 	if q == nil || q[0] != "Sample Database" || q[1] != "1" || q[2] != "question" || q[6] != "6" ||
-		q[7] != "Our analytics > Finance > Reports" || q[9] != "native" || q[12] != "[D3] Sales overview" {
+		q[7] != "Our analytics > Finance > Reports" || q[9] != "native" || q[13] != "2026-12-01" ||
+		q[18] != "[D3] Sales overview" || q[20] != "1" || q[21] != "true" {
 		t.Errorf("Q10 row = %v", q)
 	}
-	if _, ok := files[q[13]]; !ok {
-		t.Errorf("the catalog's file column %q does not name a written file", q[13])
+	if _, ok := files[q[len(q)-1]]; !ok {
+		t.Errorf("the catalog's file column %q does not name a written file", q[len(q)-1])
 	}
 }
 
@@ -503,9 +556,27 @@ func TestTopCollection(t *testing.T) {
 	}
 }
 
+func TestUnusedItems(t *testing.T) {
+	items := []content.Item{
+		{Label: "D1", Kind: "dashboard"},
+		{Label: "Q1", Kind: "question", Updated: "2026-01-01", LastRun: "2026-06-01"},
+		{Label: "Q2", Kind: "question", Updated: "2025-01-01"},
+		{Label: "Q3", Kind: "question", Updated: "2024-01-01", LastRun: "2024-02-01"},
+		{Label: "Q4", Kind: "question", Dashboards: []string{"[D1] x"}},
+		{Label: "Q5", Kind: "question", Alerts: 1},
+	}
+	var got []string
+	for _, it := range unusedItems(items) {
+		got = append(got, it.Label)
+	}
+	if strings.Join(got, ",") != "Q2,Q3,Q1" {
+		t.Errorf("unused = %v, want never-run Q2 first, then Q3 and Q1 by last activity", got)
+	}
+}
+
 func TestPartHolds(t *testing.T) {
-	got := partHolds([]string{snippetSection, "Our analytics", "Our analytics > Finance"}, "Our analytics")
-	if got != "SQL snippets, then collections Our analytics; Finance" {
+	got := partHolds([]string{"Our analytics", "Our analytics > Finance"}, "Our analytics")
+	if got != "Collections Our analytics; Finance" {
 		t.Errorf("partHolds = %q", got)
 	}
 }
@@ -572,7 +643,7 @@ func TestThousands(t *testing.T) {
 // export. Every canary the fake planted must be absent from every file and
 // every file name.
 func TestNothingPrivateLeaves(t *testing.T) {
-	srv, files := exportAll(t)
+	srv, files := exportAll(t, "-no-descriptions")
 	u, _ := url.Parse(srv.URL)
 	forbidden := append([]string{u.Host, u.Hostname(), fakemb.Description, fakemb.TextCard}, fakemb.Canaries...)
 	for name, body := range files {
@@ -585,7 +656,7 @@ func TestNothingPrivateLeaves(t *testing.T) {
 }
 
 func TestOptInsStillProtectCanaries(t *testing.T) {
-	_, files := exportAll(t, "-include-descriptions", "-include-instance", "-row-counts")
+	_, files := exportAll(t, "-include-instance", "-row-counts")
 	for name, body := range files {
 		for _, c := range fakemb.Canaries {
 			if strings.Contains(body, c) {

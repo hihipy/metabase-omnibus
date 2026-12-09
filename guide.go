@@ -39,9 +39,41 @@ func (bd *bundle) guide(self string) string {
 		}
 	}
 
+	bd.writeSummary(&b)
 	bd.writeWorthALook(&b)
 	bd.writeItems(&b)
+	bd.writeLibrary(&b)
+	bd.writeCoverage(&b)
 	return b.String()
+}
+
+// writeSummary counts what the export holds, so a reader knows its size
+// before opening anything.
+func (bd *bundle) writeSummary(b *strings.Builder) {
+	if len(bd.items)+len(bd.library)+len(bd.trash) == 0 {
+		return
+	}
+	kinds := map[string]int{}
+	var order []string
+	for _, it := range bd.items {
+		if kinds[it.Kind] == 0 {
+			order = append(order, it.Kind)
+		}
+		kinds[it.Kind]++
+	}
+	for _, l := range bd.library {
+		if kinds[l.Kind] == 0 {
+			order = append(order, l.Kind)
+		}
+		kinds[l.Kind]++
+	}
+	b.WriteString("\n## Summary\n\n| What | Count |\n| --- | ---: |\n")
+	for _, k := range order {
+		fmt.Fprintf(b, "| %s | %d |\n", k, kinds[k])
+	}
+	if len(bd.trash) > 0 {
+		fmt.Fprintf(b, "| in the trash | %d |\n", len(bd.trash))
+	}
 }
 
 // writeWorthALook lists what a person reviewing the instance would want to
@@ -49,10 +81,46 @@ func (bd *bundle) guide(self string) string {
 // and anything that could not be exported.
 func (bd *bundle) writeWorthALook(b *strings.Builder) {
 	cross := findCrossDB(bd.items)
-	if len(cross) == 0 && len(bd.folds) == 0 && len(bd.skipped) == 0 {
+	unused := unusedItems(bd.items)
+	var unusedLib []content.LibItem
+	for _, l := range bd.library {
+		if !l.InUse() {
+			unusedLib = append(unusedLib, l)
+		}
+	}
+	if len(cross)+len(bd.folds)+len(bd.skipped)+len(unused)+len(unusedLib)+len(bd.trash) == 0 {
 		return
 	}
 	b.WriteString("\n## Worth a Look\n")
+	if len(unused) > 0 {
+		fmt.Fprintf(b, "\n### Questions Nothing Uses\n\n"+
+			"%s: not on any dashboard, not built on by another question, not linked from a click or link card, "+
+			"not the source of a filter's values, not embedded in a document, and with no alert. "+
+			"Someone may still open them directly, so check before deleting. Never-run ones come first, then the longest idle.\n\n"+
+			"| ID | Name | Collection | Created | Updated | Last run |\n| --- | --- | --- | --- | --- | --- |\n", plural(len(unused), "question"))
+		for _, it := range unused {
+			last := it.LastRun
+			if last == "" {
+				last = "never"
+			}
+			fmt.Fprintf(b, "| %s | %s | %s | %s | %s | %s |\n", it.Label, cell(it.Name), cell(collectionLabel(it.Collection)),
+				it.Created, it.Updated, last)
+		}
+	}
+	if len(unusedLib) > 0 {
+		fmt.Fprintf(b, "\n### Shared Definitions Nothing Uses\n\n%s that no exported question, dashboard, or document points at.\n\n"+
+			"| ID | Name | Kind |\n| --- | --- | --- |\n", plural(len(unusedLib), "definition"))
+		for _, l := range unusedLib {
+			fmt.Fprintf(b, "| %s | %s | %s |\n", l.Label, cell(l.Name), l.Kind)
+		}
+	}
+	if len(bd.trash) > 0 {
+		fmt.Fprintf(b, "\n### In the Trash\n\n%s archived in Metabase. They are not exported; Metabase keeps them until someone deletes or restores them.\n\n"+
+			"| ID | Name | Kind | Collection |\n| --- | --- | --- | --- |\n", plural(len(bd.trash), "item"))
+		for _, t := range bd.trash {
+			fmt.Fprintf(b, "| %s | %s | %s | %s |\n", t.Label, cell(t.Name), t.Kind, cell(t.Collection))
+		}
+	}
 	if len(cross) > 0 {
 		b.WriteString("\n### Questions on a Different Database From Their Collection\n\n" +
 			"Each of these queries a different database from most questions in its collection. It may be filed in the wrong collection or pointed at the wrong database.\n\n" +
@@ -115,7 +183,7 @@ func (bd *bundle) writeItems(b *strings.Builder) {
 	for i, it := range bd.items {
 		if it.Collection.Path != last {
 			last = it.Collection.Path
-			fmt.Fprintf(b, "\n### %s\n\n| ID | Name | Type | Database | On dashboards | SQL | Updated |%s\n| --- | --- | --- | --- | --- | --- | --- |%s\n", last, fileCol, fileSep)
+			fmt.Fprintf(b, "\n### %s\n\n| ID | Name | Type | Database | On dashboards | Used by | SQL | Updated | Last run |%s\n| --- | --- | --- | --- | --- | ---: | --- | --- | --- |%s\n", last, fileCol, fileSep)
 		}
 		kind := it.Kind
 		if it.Display != "" {
@@ -128,12 +196,91 @@ func (bd *bundle) writeItems(b *strings.Builder) {
 		if f, ok := bd.folds[i]; ok {
 			sql += ", same as " + bd.items[f.first].Label
 		}
-		fmt.Fprintf(b, "| %s | %s | %s | %s | %s | %s | %s |", it.Label, cell(it.Name), cell(kind),
-			cell(bd.dbNames[it.DatabaseID]), cell(strings.Join(it.Dashboards, "; ")), cell(sql), it.Updated)
+		dashes := make([]string, len(it.Dashboards))
+		for j, d := range it.Dashboards {
+			dashes[j], _, _ = strings.Cut(d, "]")
+			dashes[j] = strings.TrimPrefix(dashes[j], "[")
+		}
+		fmt.Fprintf(b, "| %s | %s | %s | %s | %s | %d | %s | %s | %s |", it.Label, cell(it.Name), cell(kind),
+			cell(bd.dbNames[it.DatabaseID]), cell(strings.Join(dashes, ", ")), len(it.UsedBy)+it.Alerts, cell(sql), it.Updated, it.LastRun)
 		if !bd.single {
 			fmt.Fprintf(b, " %s |", fileNumber(bd.itemOut[i]))
 		}
 		b.WriteString("\n")
+	}
+}
+
+// unusedItems lists questions, models, and metrics nothing in the export
+// points at: never-run ones first, then the longest idle.
+func unusedItems(items []content.Item) []content.Item {
+	var out []content.Item
+	for _, it := range items {
+		if it.Kind != "dashboard" && !it.InUse() {
+			out = append(out, it)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		a, b := out[i].LastActive(), out[j].LastActive()
+		if (out[i].LastRun == "") != (out[j].LastRun == "") {
+			return out[i].LastRun == ""
+		}
+		return a < b
+	})
+	return out
+}
+
+// writeLibrary lists every shared definition and the file that holds it.
+func (bd *bundle) writeLibrary(b *strings.Builder) {
+	if len(bd.library) == 0 {
+		return
+	}
+	fmt.Fprintf(b, "\n## Every Shared Definition\n\n%s: snippets, segments, actions, and the like. "+
+		"Used by counts what in this export points at each one; a dash means this tool cannot tell.\n\n", plural(len(bd.library), "definition"))
+	fileCol, fileSep := " File |", " ---: |"
+	if bd.single {
+		fileCol, fileSep = "", ""
+	}
+	fmt.Fprintf(b, "| ID | Name | Kind | Used by |%s\n| --- | --- | --- | ---: |%s\n", fileCol, fileSep)
+	for i, l := range bd.library {
+		used := "-"
+		if l.Tracked {
+			used = strconv.Itoa(len(l.UsedBy))
+		}
+		fmt.Fprintf(b, "| %s | %s | %s | %s |", l.Label, cell(l.Name), l.Kind, used)
+		if !bd.single {
+			fmt.Fprintf(b, " %s |", fileNumber(bd.libOut[i]))
+		}
+		b.WriteString("\n")
+	}
+}
+
+// writeCoverage says what the export asked Metabase for, what came back, and
+// any field Metabase sent that this tool does not know, so a gap is visible
+// instead of silent.
+func (bd *bundle) writeCoverage(b *strings.Builder) {
+	if bd.coverage == nil {
+		return
+	}
+	b.WriteString("\n## What This Export Could and Could Not See\n\n" +
+		"Every list Metabase was asked for, and what came back. \"Not in this Metabase version\" is normal: " +
+		"each version has some of these and not others.\n\n| Asked for | What | Result |\n| --- | --- | --- |\n")
+	for _, e := range bd.coverage.Endpoints() {
+		fmt.Fprintf(b, "| `%s` | %s | %s |\n", e.Path, cell(e.What), cell(e.Result))
+	}
+	if u := bd.coverage.Unknown(); len(u) > 0 {
+		b.WriteString("\n### Fields This Tool Does Not Know\n\n" +
+			"Metabase sent these fields, and this tool neither reads them nor leaves them out on purpose, so they are not in the export. " +
+			"A Metabase upgrade usually adds them. Only the names are written, never the values. If one matters, report it to the tool's maintainer.\n\n" +
+			"| On | Field | Seen on |\n| --- | --- | --- |\n")
+		for _, f := range u {
+			fmt.Fprintf(b, "| %s | `%s` | %d of %d |\n", f.Kind, cell(f.Field), f.Count, f.Of)
+		}
+	}
+	if notes := bd.coverage.Notes(); len(notes) > 0 {
+		b.WriteString("\n### Details That Could Not Be Read\n\n")
+		for _, n := range notes {
+			fmt.Fprintf(b, "- %s\n", n)
+		}
 	}
 }
 
@@ -143,13 +290,16 @@ func (bd *bundle) writeFiles(b *strings.Builder, self string) {
 	if bd.single {
 		md := 0
 		for _, f := range bd.files {
-			if f.kind == "questions" || f.kind == "schema" {
+			if f.markdown() {
 				md += f.bytes()
 			}
 		}
 		var parts []string
 		if len(bd.items) > 0 {
 			parts = append(parts, "every dashboard and question by collection")
+		}
+		if len(bd.library) > 0 {
+			parts = append(parts, "the shared definitions")
 		}
 		for _, f := range bd.files {
 			if f.kind == "schema" {
@@ -161,7 +311,7 @@ func (bd *bundle) writeFiles(b *strings.Builder, self string) {
 			strings.Join(parts, ", then "), thousands(tokens(md)))
 		var rest []outFile
 		for _, f := range bd.files {
-			if f.kind != "questions" && f.kind != "schema" {
+			if !f.markdown() {
 				rest = append(rest, f)
 			}
 		}
@@ -206,7 +356,8 @@ func collectionLabel(c content.Collection) string {
 // script needs to act on a row; the rest is for people reading it.
 var catalogHeader = []string{
 	"database", "database_id", "kind", "id", "label", "name", "collection_id", "collection_path",
-	"display", "sql", "same_sql_as", "updated", "on_dashboards", "file",
+	"display", "sql", "same_sql_as", "created", "updated", "last_run", "last_used", "views", "avg_query_time",
+	"status", "on_dashboards", "used_by", "alerts_or_subscriptions", "in_use", "description", "file",
 }
 
 // writeCatalog writes every question and dashboard as one CSV row. It starts
@@ -237,10 +388,16 @@ func (bd *bundle) buildCatalog() {
 			if f, ok := bd.folds[i]; ok {
 				same = bd.items[f.first].Label
 			}
+			views := ""
+			if it.Views != nil {
+				views = strconv.Itoa(*it.Views)
+			}
 			row := []string{
 				bd.dbNames[it.DatabaseID], db, it.Kind, strconv.Itoa(it.ID), it.Label, it.Name,
-				strconv.Itoa(it.Collection.ID), it.Collection.Path, it.Display, it.SQL, same, it.Updated,
-				strings.Join(it.Dashboards, "; "), bd.itemOut[i],
+				strconv.Itoa(it.Collection.ID), it.Collection.Path, it.Display, it.SQL, same,
+				it.Created, it.Updated, it.LastRun, it.LastUsed, views, it.AvgQuery, strings.Join(it.Status, "; "),
+				strings.Join(it.Dashboards, "; "), strings.Join(it.UsedBy, "; "), strconv.Itoa(it.Alerts),
+				strconv.FormatBool(it.InUse()), it.Description, bd.itemOut[i],
 			}
 			for i := range row {
 				row[i] = csvSafe(row[i])

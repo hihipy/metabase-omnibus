@@ -72,10 +72,10 @@ func main() {
 }
 
 type flags struct {
-	url, out, database, schema, collection, caBundle, schemaFormat, layout     string
-	all, plain, hidden, audit, text, personal, instance, rows, noCompile, http bool
-	workers, maxTokens                                                         int
-	timeout                                                                    time.Duration
+	url, out, database, schema, collection, caBundle, schemaFormat, layout       string
+	all, plain, hidden, audit, noText, personal, instance, rows, noCompile, http bool
+	workers, maxTokens                                                           int
+	timeout                                                                      time.Duration
 }
 
 func run(ctx context.Context, args []string, doSchema, doContent bool) error {
@@ -94,7 +94,7 @@ func run(ctx context.Context, args []string, doSchema, doContent bool) error {
 	fs.BoolVar(&f.plain, "plain", false, "type your choice instead of using the interactive list")
 	fs.BoolVar(&f.hidden, "include-hidden", false, "include tables and columns an admin hid in Metabase")
 	fs.BoolVar(&f.audit, "include-audit", false, "include Metabase's own usage-analytics database")
-	fs.BoolVar(&f.text, "include-descriptions", false, "include descriptions and dashboard text cards (free text; off by default)")
+	fs.BoolVar(&f.noText, "no-descriptions", false, "leave out descriptions, text cards, documents, and other free text people typed")
 	fs.BoolVar(&f.personal, "include-personal", false, "include people's personal collections (off by default)")
 	fs.BoolVar(&f.instance, "include-instance", false, "name the Metabase host inside the files (off by default)")
 	fs.BoolVar(&f.rows, "row-counts", false, "include estimated row counts (a small count can identify a small group; off by default)")
@@ -185,7 +185,7 @@ func run(ctx context.Context, args []string, doSchema, doContent bool) error {
 
 	// 2. Each database's metadata: its schemas, and the column names the
 	// questions' filters point at.
-	fieldNames := map[int]string{}
+	fieldNames, tableNames := map[int]string{}, map[int]string{}
 	read := map[int]bool{}
 	for _, d := range chosen {
 		fmt.Fprintln(out, ui.Bold("\n"+d.Name))
@@ -201,6 +201,9 @@ func run(ctx context.Context, args []string, doSchema, doContent bool) error {
 		read[d.ID] = true
 		for id, name := range meta.FieldNames() {
 			fieldNames[id] = name
+		}
+		for id, name := range meta.TableNames() {
+			tableNames[id] = name
 		}
 		info := dbInfo{db: d}
 		for _, s := range meta.Schemas() {
@@ -227,7 +230,7 @@ func run(ctx context.Context, args []string, doSchema, doContent bool) error {
 	// fetched once, so a collection that spans databases stays together.
 	if doContent {
 		cat.Restrict(read)
-		if err := exportContent(ctx, client, cat, fieldNames, bd, f, out); err != nil {
+		if err := exportContent(ctx, client, cat, fieldNames, tableNames, read, bd, f, out); err != nil {
 			return err
 		}
 	}
@@ -258,7 +261,7 @@ func run(ctx context.Context, args []string, doSchema, doContent bool) error {
 }
 
 func schemaOptions(f flags, host string) schema.Options {
-	opt := schema.Options{IncludeDescriptions: f.text, RowCounts: f.rows}
+	opt := schema.Options{IncludeDescriptions: !f.noText, RowCounts: f.rows}
 	if f.instance {
 		opt.Instance = host
 	}
@@ -267,8 +270,8 @@ func schemaOptions(f flags, host string) schema.Options {
 
 // exportContent fetches the questions and dashboards in the collections that
 // hold any, narrowed by -collection.
-func exportContent(ctx context.Context, client *metabase.Client, cat *content.Catalog, fieldNames map[int]string,
-	bd *bundle, f flags, out io.Writer) error {
+func exportContent(ctx context.Context, client *metabase.Client, cat *content.Catalog, fieldNames, tableNames map[int]string,
+	dbIDs map[int]bool, bd *bundle, f flags, out io.Writer) error {
 
 	keep := map[int]bool{}
 	for _, c := range cat.Collections {
@@ -282,22 +285,28 @@ func exportContent(ctx context.Context, client *metabase.Client, cat *content.Ca
 		fmt.Fprintln(out, ui.Quiet("  none"))
 		return nil
 	}
-	items, snippets, skipped, err := content.Export(ctx, client, cat, keep, content.Options{
-		IncludeText: f.text,
+	res, err := content.Export(ctx, client, cat, keep, content.Options{
+		IncludeText: !f.noText,
 		NoCompile:   f.noCompile,
 		FieldNames:  fieldNames,
+		TableNames:  tableNames,
 		DBNames:     bd.dbNames,
+		Databases:   dbIDs,
 		Workers:     f.workers,
 		Progress:    func(done, total int, label string) { ui.Progress(done, total, "items", label) },
 	})
 	if err != nil {
 		return err
 	}
-	bd.items, bd.snippets, bd.skipped, bd.root = items, snippets, skipped, cat.RootName()
+	bd.items, bd.library, bd.skipped, bd.root = res.Items, res.Library, res.Skipped, cat.RootName()
+	bd.coverage, bd.trash = res.Coverage, cat.Trash()
 	q, d := bd.counts()
-	fmt.Fprintf(out, "  %s, %s\n", plural(q, "question"), plural(d, "dashboard"))
-	if len(skipped) > 0 {
-		fmt.Fprintln(out, ui.Notice(fmt.Sprintf("  %s could not be exported; the guide lists them and why", plural(len(skipped), "item"))))
+	fmt.Fprintf(out, "  %s, %s, %s\n", plural(q, "question"), plural(d, "dashboard"), plural(len(res.Library), "shared definition"))
+	if len(res.Skipped) > 0 {
+		fmt.Fprintln(out, ui.Notice(fmt.Sprintf("  %s could not be exported; the guide lists them and why", plural(len(res.Skipped), "item"))))
+	}
+	if n := len(res.Coverage.Unknown()); n > 0 {
+		fmt.Fprintln(out, ui.Notice(fmt.Sprintf("  Metabase sent %s this tool does not know; the guide names them", plural(n, "field"))))
 	}
 	return nil
 }

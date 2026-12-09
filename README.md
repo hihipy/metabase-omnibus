@@ -176,9 +176,13 @@ The second question is how to lay out the files, described under [What the finis
 
 **The shape of each database.** Schema, table, and column names, column types, primary keys, and foreign keys with the column they point to. Written as one short block per table, or in the JSON layout of [sql-x-ray](https://github.com/hihipy/sql-x-ray) if you ask.
 
-**Every question, model, and metric.** Its name, type, database, and last update; its SQL; the variables it takes; which saved questions and snippets it builds on; which dashboards show it; and the names and types of the columns it returns. For questions built with Metabase's visual editor, Metabase translates them into SQL without running them.
+**Every question, model, and metric.** Its name, type, database, and description; when it was created, last changed, and last run; its average query time and any alerts on it; whether it is verified, pinned, shared by public link, or cached; its SQL; the variables it takes; which saved questions, snippets, and segments it builds on; which dashboards show it, including as a second series in another card's chart; what else points at it, such as a click on another card or a dashboard filter that takes its values from it; its renamed columns and chart axes; and the names and types of the columns it returns. For questions built with Metabase's visual editor, Metabase translates them into SQL without running them.
 
-**Every dashboard.** Its filters, its tabs, every card in layout order, and which filter feeds which variable or column on each card.
+**Every dashboard.** Its description, filters, and tabs; every card in layout order, including text, heading, and link cards; which filter feeds which variable or column on each card; where a click on a card leads; and how many subscriptions it has.
+
+**Every shared definition.** SQL snippets, segments, legacy metrics, measures, model actions, transforms, timelines and their events, documents, and glossary terms, each with what uses it. Which of these exist depends on your Metabase's version.
+
+**What could not be seen.** The guide lists every list the tool asked Metabase for and what came back, including the ones your version lacks or your sign-in may not read. It also names any field Metabase sent that the tool does not know yet, so a Metabase upgrade cannot hide something from the export without saying so.
 
 **Never exported, whatever you choose:**
 
@@ -186,13 +190,17 @@ The second question is how to lay out the files, described under [What the finis
 - Statistics Metabase gathered by scanning values: smallest, largest, most common
 - The options in filter dropdowns
 - Default values for filters, since a default can be a real value such as an ID
-- Who created or edited anything
+- Who created or edited anything, and who receives alerts and subscriptions
 - Database hostnames, usernames, and passwords
+- Web addresses in link cards, embedded pages, and HTTP actions, which can carry a token
 - Metabase's guesses about what a column holds, which partly come from scanning its values
+
+**Included unless you turn it off:**
+
+- **Descriptions, text cards, documents, and other notes people typed** (`-no-descriptions` leaves them out). They explain what things are for, which is most of what a reviewer needs, but they could say anything, so read them before sharing an export outside your organization.
 
 **Left out unless you ask:**
 
-- **Descriptions and dashboard text cards** (`-include-descriptions`). These are notes someone typed, and they could say anything.
 - **Personal collections** (`-include-personal`). These are people's own drafts.
 - **Row counts** (`-row-counts`). A small count, such as a table with 12 rows, can say something about a small group of people.
 - **Your Metabase's address** (`-include-instance`). It identifies your organization and adds nothing to a query.
@@ -228,18 +236,19 @@ metabase-example-20261120-1925/
 ├── 00-START-HERE-guide.md                  what every file holds, and every question listed
 ├── 01-questions-finance-to-marketing.md    every dashboard and question, grouped by collection
 ├── 02-questions-operations-to-sales.md
-├── 03-schema-shared-to-sales-db.md         the shape of every table in every database you picked
-├── 04-schema-warehouse.md
-└── 05-catalog.csv                          every question and dashboard as a spreadsheet row
+├── 03-definitions.md                       snippets, segments, actions, and other shared definitions
+├── 04-schema-shared-to-sales-db.md         the shape of every table in every database you picked
+├── 05-schema-warehouse.md
+└── 06-catalog.csv                          every question and dashboard as a spreadsheet row
 ```
 
-The questions and schema files split into parts of about 100,000 tokens each, which fits a standard chat with room to spare. A small Metabase fits in one part of each. To change the size, use `-max-tokens`: for example `-max-tokens 400000` for an assistant that reads more at once, or `-max-tokens 0` to never split. Parts break between collections and between schemas where they can.
+The questions, definitions, and schema files split into parts of about 100,000 tokens each, which fits a standard chat with room to spare. A small Metabase fits in one part of each. To change the size, use `-max-tokens`: for example `-max-tokens 400000` for an assistant that reads more at once, or `-max-tokens 0` to never split. Parts break between collections and between schemas where they can.
 
 **As few files as possible** puts everything in one Markdown file, for an assistant that reads a lot at once or when cost does not matter:
 
 ```
 metabase-example-20261120-1925/
-├── everything.md    the guide, then every dashboard and question, then the schema
+├── everything.md    the guide, then every dashboard and question, the shared definitions, and the schema
 └── catalog.csv      every question and dashboard as a spreadsheet row
 ```
 
@@ -247,8 +256,11 @@ Nothing is split in this layout, and `-max-tokens` is ignored. With `-schema-for
 
 The folder's name carries your Metabase's name and the time of the export, so two exports never mix.
 
-**The guide** lists every file with its size in tokens, every database, and every question and dashboard, grouped by collection: its ID, name, type, database, the dashboards that show it, whether its SQL was written by hand or translated from the visual editor, when it last changed, and, in the split layout, which numbered file holds it. In the one-file layout, the guide opens `everything.md` and says what follows it. It also has a **Worth a Look** section:
+**The guide** lists every file with its size in tokens, every database, a count of everything exported, and every question and dashboard, grouped by collection: its ID, name, type, database, the dashboards that show it, how many other things use it, whether its SQL was written by hand or translated from the visual editor, when it last changed and last ran, and, in the split layout, which numbered file holds it. It lists every shared definition the same way, and ends with what the export could and could not see. In the one-file layout, the guide opens `everything.md` and says what follows it. It also has a **Worth a Look** section:
 
+- **Questions nothing uses.** Not on any dashboard, not built on, not linked, not a filter's source of values, not in a document, and with no alert. Never-run ones come first, then the longest idle. People may still open them directly, so check before deleting.
+- **Shared definitions nothing uses.** Snippets, segments, and the like that no exported question or dashboard points at.
+- **In the trash.** Archived items, by name, still waiting to be deleted or restored.
 - **Questions on a different database from their collection.** A question that queries a different database from most of its collection was often filed in the wrong place or pointed at the wrong database.
 - **Questions sharing SQL.** Questions whose SQL is the same apart from schema names and spacing, such as one template copied into a collection per study. The questions show that SQL once, and each copy points to it and names the schema it reads instead, which saves room and shows which questions to change together. SQL under 200 characters is always shown in full, since pointing elsewhere would save little.
 - **Not exported.** Anything that could not be fetched, and why.
@@ -260,16 +272,22 @@ The folder's name carries your Metabase's name and the time of the export, so tw
 
 ### [Q42] Revenue by region
 
-question in Our analytics > Finance, display bar, database Sales DB, updated 2026-11-10
-Built on: [17] Order base
-On dashboards: [D3] Sales overview
-Variables: {{region}} string/=, filters column public.customers.region
+- Kind: question, drawn as bar, written in SQL
+- Collection: Our analytics > Finance
+- Database: Sales DB
+- Dates: created 2025-03-02, updated 2026-11-10, last run 2026-12-01
+- Usage: average query time 1.2 s; 1 alert
+- Status: verified
+- Description: Monthly revenue by sales region, for the finance review
+- Built on: [M17] Order base
+- On dashboards: [D3] Sales overview
+- Variables: {{region}} string/=, filters column public.customers.region
 
 ```sql
 SELECT region, SUM(total) FROM {{#17}} [[WHERE {{region}}]] GROUP BY region
 ```
 
-Columns: region Text, sum Decimal
+Result columns: region Text, sum Decimal
 ````
 
 **A schema file** has one section per schema, and one short block per table: its primary key, its foreign keys, and its columns with their types.
@@ -284,11 +302,13 @@ orders  pk id
 ```
 ````
 
-A table with the same columns, types, and keys in two or more schemas, as happens when every study or client gets its own copy of the same database, is written once under **Shared Tables**, and each schema says which of its tables are there: by name when a group holds 10 or fewer of them, otherwise as a count. Tables that Metabase reports without a schema, as it does for its own Sample Database, are listed under `(no schema)`.
+A table with the same columns, types, and keys in two or more schemas, as happens when every study or client gets its own copy of the same database, is written once under **Shared Tables**, and each schema says which of its tables are there: by name when a group holds 10 or fewer of them, otherwise as a count. Tables that Metabase reports without a schema, as it does for its own Sample Database, are listed under `(no schema)`. A table that differs between schemas only where its notes name the schema still counts as the same.
+
+A column note that appears on three or more tables, such as the generated "an integer identifier for the related study" that some databases put on every table with a study column, is written once under **Common Column Notes** at the top of the schema, with `{table}` and `{schema}` standing in for the names, instead of in every table.
 
 To get the schema in the JSON layout of [sql-x-ray](https://github.com/hihipy/sql-x-ray) instead, add `-schema-format json`. Those files hold a JSON array with one document per schema, and are larger.
 
-**The catalog** holds the guide's list of questions and dashboards as a spreadsheet, for Excel or a script, one row each. The columns are the database and its ID, the kind, the ID and label such as `Q42`, the name, the collection's ID and path, the display, whether the SQL was written by hand or translated, the question it shares SQL with, when it last changed, its dashboards, and the file that holds it. The IDs are there for a script that acts on the rows. Any value starting with `=`, `+`, `-`, `@`, a tab, or a carriage return gets a leading `'`, so Excel shows it as text instead of running it as a formula. Names come from whoever wrote them in Metabase, and a spreadsheet that runs them would be a way to attack whoever opens the file.
+**The catalog** holds the guide's list of questions and dashboards as a spreadsheet, for Excel or a script, one row each. The columns are the database and its ID, the kind, the ID and label such as `Q42`, the name, the collection's ID and path, the display, whether the SQL was written by hand or translated, the question it shares SQL with, when it was created, last changed, last ran, and last used, its views and average query time where Metabase records them, its status, its dashboards, what else uses it, its alerts or subscriptions, whether anything uses it at all, its description, and the file that holds it. The IDs are there for a script that acts on the rows. Any value starting with `=`, `+`, `-`, `@`, a tab, or a carriage return gets a leading `'`, so Excel shows it as text instead of running it as a formula. Names come from whoever wrote them in Metabase, and a spreadsheet that runs them would be a way to attack whoever opens the file.
 
 ---
 
@@ -306,7 +326,7 @@ To get the schema in the JSON layout of [sql-x-ray](https://github.com/hihipy/sq
 | `-max-tokens N` | Split the questions and schema files at about this many tokens each, default `100000`; `0` never splits |
 | `-layout parts` or `-layout single` | Split the export into numbered files, or put it in one Markdown file; skips the question |
 | `-schema-format json` | Write the schema in sql-x-ray's JSON layout instead of the shorter text layout |
-| `-include-descriptions` | Keep descriptions and dashboard text cards |
+| `-no-descriptions` | Leave out descriptions, text cards, documents, and other notes people typed |
 | `-include-personal` | Keep people's personal collections |
 | `-include-hidden` | Keep tables and columns an admin hid in Metabase |
 | `-include-audit` | Keep Metabase's own usage-analytics database |
@@ -326,7 +346,7 @@ Headings and warnings are color-highlighted when you run it in a terminal. Setti
 
 ## How it talks to Metabase
 
-Only through Metabase's own API, and only to read: databases and their tables and columns, collections, questions, dashboards, and snippets. It never runs a query. [docs/api.md](docs/api.md) lists every call it makes and what it keeps from each, and maps what else the Metabase API can do and where it stops.
+Only through Metabase's own API, and only to read: databases and their tables and columns, collections, questions, dashboards, the shared definitions, and how many alerts and subscriptions point at each item. It never runs a query. [docs/api.md](docs/api.md) lists every call it makes and what it keeps from each, and maps what else the Metabase API can do and where it stops.
 
 ---
 
@@ -364,7 +384,8 @@ metabase-omnibus/
 └── internal/
     ├── metabase/client.go   API client: sign-in, certificates, retries, refuses redirects and plain http
     ├── schema/              database shape: sql-x-ray's JSON layout (schema.go) and the short text layout (text.go)
-    ├── content/             collections (content.go), API types (api.go), fetching (fetch.go), file text (render.go)
+    ├── content/             collections (content.go), API types (api.go), fetching and links (fetch.go), file text (render.go),
+    │                        chart and click settings (viz.go), shared definitions (library.go), what was seen (coverage.go)
     ├── ui/                  the huh lists, the typed fallbacks, color, progress bar
     └── fakemb/fakemb.go     a fake Metabase for the tests
 ```

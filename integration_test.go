@@ -163,7 +163,7 @@ func TestIntegration(t *testing.T) {
 		return false
 	})
 
-	// The export lists only the snippets its questions use, so the question
+	// The export lists every snippet and what uses it, so the question
 	// below uses this one.
 	var snippet struct {
 		ID int `json:"id"`
@@ -266,11 +266,13 @@ func TestIntegration(t *testing.T) {
 		return ""
 	}
 	guide, catalog := byEnd("-guide.md"), byEnd("-catalog.csv")
-	questions, schemaFile := "", ""
+	questions, schemaFile, definitions := "", "", ""
 	for name := range files {
 		switch {
 		case strings.Contains(name, "-questions"):
 			questions = name
+		case strings.Contains(name, "-definitions"):
+			definitions = name
 		case strings.Contains(name, "-schema"):
 			schemaFile = name
 		}
@@ -304,8 +306,8 @@ func TestIntegration(t *testing.T) {
 	if !strings.Contains(q, fmt.Sprintf("### [D%d] %s", dash.ID, itDash)) {
 		t.Errorf("the questions file does not carry dashboard %d:\n%s", dash.ID, q)
 	}
-	if !strings.Contains(q, "## SQL Snippets") || !strings.Contains(q, "### "+itSnippet) {
-		t.Errorf("the questions file does not list snippet %s", itSnippet)
+	if d := files[definitions]; !strings.Contains(d, "## SQL Snippets") || !strings.Contains(d, "] "+itSnippet) {
+		t.Errorf("the definitions file does not list snippet %s", itSnippet)
 	}
 	if !strings.Contains(files[guide], fmt.Sprintf("| Q%d | %s |", card.ID, itQuestion)) {
 		t.Errorf("the guide does not list question %d", card.ID)

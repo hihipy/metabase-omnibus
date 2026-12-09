@@ -7,7 +7,8 @@
 //     POST /api/dataset/native, which compiles without executing.
 //   - No column fingerprints, filter default values (a default can be a real
 //     value, such as an ID), creator names, or personal collections.
-//   - Free text (descriptions, dashboard text cards) only on opt-in.
+//   - Free text (descriptions, dashboard text cards, documents) is included
+//     unless the caller turns it off.
 //
 // SQL is exported as written, so a literal typed into a query (WHERE id = 42)
 // is included. That is stated in every file.
@@ -35,6 +36,10 @@ type Collection struct {
 	Path     string // root name > Team > Study
 	Parts    []string
 	Personal bool
+
+	Description string // set on exported items only when free text is included
+	Official    bool   // an admin marked it official
+	Analytics   bool   // Metabase's own usage-analytics collection
 }
 
 // defaultRootName is what Metabase calls its root collection when the API
@@ -48,6 +53,62 @@ type Catalog struct {
 	cards       []apiListItem
 	dashboards  []apiListItem
 	cardNames   map[int]string
+	cardLabels  map[int]string
+	dashNames   map[int]string
+	colDesc     map[int]string // filled into Collection.Description only when free text is included
+	cov         *Coverage
+	archived    []apiListItem
+	archDash    []apiListItem
+}
+
+// Trashed is an archived question, model, metric, or dashboard: in Metabase's
+// trash, waiting to be deleted or restored.
+type Trashed struct {
+	Kind, Label, Name, Collection string
+	DatabaseID                    int
+}
+
+// Trash lists the archived items the credentials can see, by collection,
+// leaving out any in a collection the export leaves out, such as a personal one.
+func (c *Catalog) Trash() []Trashed {
+	var out []Trashed
+	for _, it := range c.archDash {
+		if col, ok := c.byID[colID(it)]; ok {
+			out = append(out, Trashed{"dashboard", "D" + strconv.Itoa(it.ID), it.Name, col.Path, 0})
+		}
+	}
+	for _, it := range c.archived {
+		if col, ok := c.byID[colID(it)]; ok {
+			k := kindOf(apiCard{Type: it.Type, Dataset: it.Dataset})
+			out = append(out, Trashed{k, label(k, it.ID), it.Name, col.Path, intOr(it.DatabaseID)})
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Collection != out[j].Collection {
+			return out[i].Collection < out[j].Collection
+		}
+		return out[i].Name < out[j].Name
+	})
+	return out
+}
+
+// Coverage is what the listing and export could and could not read.
+func (c *Catalog) Coverage() *Coverage { return c.cov }
+
+// cardRef names a card by label and name, such as [Q10] Orders by state.
+func (c *Catalog) cardRef(id int) string {
+	if l, ok := c.cardLabels[id]; ok {
+		return fmt.Sprintf("[%s] %s", l, c.cardNames[id])
+	}
+	return fmt.Sprintf("[card %d] (not visible to these credentials)", id)
+}
+
+// dashRef names a dashboard by label and name.
+func (c *Catalog) dashRef(id int) string {
+	if n, ok := c.dashNames[id]; ok {
+		return fmt.Sprintf("[D%d] %s", id, n)
+	}
+	return fmt.Sprintf("[D%d] (not visible to these credentials)", id)
 }
 
 // Restrict keeps only the questions that query the given databases, and the
@@ -69,6 +130,13 @@ func (c *Catalog) Restrict(dbIDs map[int]bool) {
 		}
 	}
 	c.cards, c.dashboards = cards, dashes
+	var arch []apiListItem
+	for _, it := range c.archived {
+		if it.DatabaseID == nil || dbIDs[*it.DatabaseID] {
+			arch = append(arch, it)
+		}
+	}
+	c.archived = arch
 }
 
 // ForDatabase returns a copy of the catalog holding only one database's
@@ -100,6 +168,7 @@ func (c *Catalog) Counts(id int) (cards, dashboards int) {
 // List reads collections, cards, and dashboards. Personal collections are
 // skipped unless includePersonal is set.
 func List(ctx context.Context, c *metabase.Client, includePersonal bool) (*Catalog, error) {
+	cov := newCoverage()
 	var raw json.RawMessage
 	if err := c.Get(ctx, "/api/collection", nil, &raw); err != nil {
 		return nil, err
@@ -108,6 +177,10 @@ func List(ctx context.Context, c *metabase.Client, includePersonal bool) (*Catal
 	if err != nil {
 		return nil, fmt.Errorf("listing collections: %w", err)
 	}
+	for _, el := range rawList(raw) {
+		cov.observe("collection", el)
+	}
+	cov.endpoint("/api/collection", "collections", len(cols), nil)
 	names := map[int]string{}
 	personalRoots := map[int]bool{}
 	for _, col := range cols {
@@ -125,13 +198,14 @@ func List(ctx context.Context, c *metabase.Client, includePersonal bool) (*Catal
 			rootName = col.Name
 		}
 	}
-	cat := &Catalog{byID: map[int]Collection{}, cardNames: map[int]string{}}
+	cat := &Catalog{byID: map[int]Collection{}, cardNames: map[int]string{}, cardLabels: map[int]string{},
+		dashNames: map[int]string{}, colDesc: map[int]string{}, cov: cov}
 	root := Collection{ID: 0, Name: rootName, Path: rootName, Parts: []string{rootName}}
 	cat.Collections = append(cat.Collections, root)
 	cat.byID[0] = root
 	for _, col := range cols {
 		id, ok := intID(col.ID)
-		if !ok || col.Archived {
+		if !ok || col.Archived || strOr(col.Namespace) != "" { // snippet folders live in their own namespace
 			continue
 		}
 		parts := []string{rootName}
@@ -146,7 +220,9 @@ func List(ctx context.Context, c *metabase.Client, includePersonal bool) (*Catal
 		if personal && !includePersonal {
 			continue
 		}
-		cc := Collection{ID: id, Name: col.Name, Path: strings.Join(parts, " > "), Parts: parts, Personal: personal}
+		cc := Collection{ID: id, Name: col.Name, Path: strings.Join(parts, " > "), Parts: parts, Personal: personal,
+			Official: strOr(col.AuthorityLevel) == "official", Analytics: strOr(col.Type) == "instance-analytics"}
+		cat.colDesc[id] = oneLine(strOr(col.Description))
 		cat.Collections = append(cat.Collections, cc)
 		cat.byID[id] = cc
 	}
@@ -155,13 +231,41 @@ func List(ctx context.Context, c *metabase.Client, includePersonal bool) (*Catal
 	if cat.cards, err = listItems(ctx, c, "/api/card", []string{"card", "dataset", "metric"}); err != nil {
 		return nil, err
 	}
+	cov.endpoint("/api/card", "questions, models, and metrics", len(cat.cards), nil)
 	if cat.dashboards, err = listItems(ctx, c, "/api/dashboard/", []string{"dashboard"}); err != nil {
 		return nil, err
 	}
+	cov.endpoint("/api/dashboard/", "dashboards", len(cat.dashboards), nil)
 	for _, it := range cat.cards {
 		cat.cardNames[it.ID] = it.Name
+		cat.cardLabels[it.ID] = label(kindOf(apiCard{Type: it.Type, Dataset: it.Dataset}), it.ID)
 	}
+	for _, it := range cat.dashboards {
+		cat.dashNames[it.ID] = it.Name
+	}
+
+	// The trash. Not every version lists it this way, so a failure is noted,
+	// not fatal.
+	cat.archived = listArchived(ctx, c, cov, "/api/card", "archived questions, models, and metrics")
+	cat.archDash = listArchived(ctx, c, cov, "/api/dashboard/", "archived dashboards")
 	return cat, nil
+}
+
+func listArchived(ctx context.Context, c *metabase.Client, cov *Coverage, endpoint, what string) []apiListItem {
+	var raw json.RawMessage
+	err := c.Get(ctx, endpoint, url.Values{"f": {"archived"}}, &raw)
+	var out []apiListItem
+	if err == nil {
+		items, derr := decodeList[apiListItem](raw)
+		err = derr
+		for _, it := range items {
+			if it.Archived {
+				out = append(out, it)
+			}
+		}
+	}
+	cov.endpoint(endpoint+"?f=archived", what, len(out), err)
+	return out
 }
 
 func listItems(ctx context.Context, c *metabase.Client, endpoint string, models []string) ([]apiListItem, error) {

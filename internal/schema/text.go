@@ -23,7 +23,33 @@ const TextFormatNote = "Each table is a block: its name, then pk (primary key), 
 
 // TableText renders one table as a text block. own is the table's schema,
 // which foreign keys into the same schema leave out.
-func TableText(t Table, own string) string {
+func TableText(t Table, own string) string { return TableTextSkipping(t, own, nil) }
+
+// NoteKey identifies a column's note with the table's and schema's quoted
+// names swapped for {table} and {schema}, so the same note written on many
+// tables compares equal. It is empty when the column has no note.
+func NoteKey(c Column, table, schema string) string {
+	if c.Description == "" {
+		return ""
+	}
+	return quoteName(c.Name) + ": " + MaskNames(oneLine(c.Description), table, schema)
+}
+
+// MaskNames swaps a table's and schema's names, where they appear in double
+// quotes as in SQL, for "{table}" and "{schema}".
+func MaskNames(s, table, schema string) string {
+	if table != "" {
+		s = strings.ReplaceAll(s, `"`+table+`"`, `"{table}"`)
+	}
+	if schema != "" {
+		s = strings.ReplaceAll(s, `"`+schema+`"`, `"{schema}"`)
+	}
+	return s
+}
+
+// TableTextSkipping is TableText leaving out the column notes whose NoteKey
+// is in skip, because they are written once elsewhere.
+func TableTextSkipping(t Table, own string, skip map[string]bool) string {
 	var b strings.Builder
 	b.WriteString(quoteName(t.Name))
 	if t.PrimaryKey != nil {
@@ -60,7 +86,7 @@ func TableText(t Table, own string) string {
 			col += " (hidden)"
 		}
 		cols = append(cols, col)
-		if c.Description != "" {
+		if c.Description != "" && !skip[NoteKey(c, t.Name, own)] {
 			notes = append(notes, quoteName(c.Name)+": "+oneLine(c.Description))
 		}
 	}
