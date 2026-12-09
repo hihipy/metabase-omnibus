@@ -231,31 +231,52 @@ func TestIntegration(t *testing.T) {
 	scanned := bytes.Contains(meta, []byte("Doohickey"))
 	t.Logf("Metabase serves PRODUCTS.CATEGORY values in metadata: %v", scanned)
 
-	out := t.TempDir()
 	t.Setenv("METABASE_API_KEY", key.Key)
 	t.Setenv("METABASE_SESSION", "")
 	t.Setenv("METABASE_USERNAME", "")
 	t.Setenv("METABASE_PASSWORD", "")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	if err := run(ctx, []string{"-url", base, "-allow-http", "-all", "-layout", "parts", "-out", out}, true, true); err != nil {
-		t.Fatal(err)
+	export := func(extra ...string) map[string]string {
+		out := t.TempDir()
+		args := append([]string{"-url", base, "-allow-http", "-all", "-layout", "parts", "-out", out}, extra...)
+		if err := run(ctx, args, true, true); err != nil {
+			t.Fatal(err)
+		}
+		files := map[string]string{}
+		filepath.WalkDir(out, func(p string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			b, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			rel, _ := filepath.Rel(out, p)
+			files[filepath.ToSlash(rel)] = string(b)
+			return nil
+		})
+		t.Logf("exported %d files with %v", len(files), extra)
+		return files
 	}
 
-	files := map[string]string{}
-	filepath.WalkDir(out, func(p string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
+	// The default export carries descriptions, which are free text: the
+	// Sample Database's own notes name product categories such as Gizmo.
+	// The checks for scanned values below therefore run on an export without
+	// them; this one checks descriptions arrive and nothing secret does.
+	for name, body := range export() {
+		for _, secret := range []string{key.Key, itPassword, setup.ID, itEmail, "Canary"} {
+			if strings.Contains(body, secret) {
+				t.Errorf("default export: %s contains %q", name, secret)
+			}
 		}
-		b, err := os.ReadFile(p)
-		if err != nil {
-			return err
+		if strings.Contains(name, "-schema-") && !strings.Contains(body, "  about ") && !strings.Contains(body, "  notes ") &&
+			!strings.Contains(body, "## Common Column Notes") {
+			t.Errorf("default export: %s carries no table or column descriptions", name)
 		}
-		rel, _ := filepath.Rel(out, p)
-		files[filepath.ToSlash(rel)] = string(b)
-		return nil
-	})
-	t.Logf("exported %d files", len(files))
+	}
+
+	files := export("-no-descriptions")
 
 	byEnd := func(suffix string) string {
 		for name := range files {
