@@ -87,6 +87,7 @@ func (f outFile) markdown() bool {
 type block struct {
 	section string
 	text    string
+	notes   []string // schema blocks: the common column notes the table uses
 }
 
 type part struct {
@@ -339,7 +340,7 @@ func (bd *bundle) buildQuestions(budget int) {
 			text = it.Head + foldNote(f, bd.items) + it.Tail
 		}
 		starts[i] = len(blocks)
-		blocks = append(blocks, block{it.Collection.Path, text})
+		blocks = append(blocks, block{section: it.Collection.Path, text: text})
 	}
 
 	parts, owner := pack(blocks, budget)
@@ -383,7 +384,7 @@ func (bd *bundle) buildLibrary(budget int) {
 	}
 	blocks := make([]block, len(bd.library))
 	for i, l := range bd.library {
-		blocks[i] = block{content.LibraryTitle(l.Kind), l.Markdown}
+		blocks[i] = block{section: content.LibraryTitle(l.Kind), text: l.Markdown}
 	}
 	parts, owner := pack(blocks, budget)
 	bd.libOut = map[int]string{}
@@ -422,6 +423,23 @@ const minCommonNote = 3
 
 const commonNotesSection = "Common Column Notes"
 
+// commonNotesText writes the column notes that repeat across tables, once.
+// heading is false when they open a file of their own, whose title names them.
+func commonNotesText(notes []string, heading bool) string {
+	var b strings.Builder
+	if heading {
+		b.WriteString("## " + commonNotesSection + "\n\n")
+	}
+	fmt.Fprintf(&b, "Column notes that appear on %d or more tables are written once here instead of in each table: %s. "+
+		"A column with one of these names has this note unless its table gives another. "+
+		"\"{table}\" and \"{schema}\" stand for the table and schema the column is in.\n\n",
+		minCommonNote, plural(len(notes), "note"))
+	for _, k := range notes {
+		b.WriteString("- " + k + "\n")
+	}
+	return b.String() + "\n"
+}
+
 // schemaBlocks lays out every schema as text. A table with the same columns,
 // types, and keys in two or more schemas goes in a Shared Tables group once,
 // and each schema lists it by name.
@@ -444,14 +462,12 @@ func (bd *bundle) schemaBlocks() []block {
 		}
 	}
 	common := map[string]bool{}
-	var commonList []string
 	for _, k := range noteOrder {
 		if noteCount[k] >= minCommonNote {
 			common[k] = true
-			commonList = append(commonList, k)
 		}
 	}
-	sort.Strings(commonList)
+	usesOf := map[string][]string{} // table text to the common notes it uses
 
 	// A table's text, with its schema's quoted name masked so the same
 	// table in two schemas compares equal even when its notes name the schema.
@@ -467,6 +483,11 @@ func (bd *bundle) schemaBlocks() []block {
 			text := tableText(t, sd.doc.Metadata.Schema)
 			if _, ok := byText[text]; !ok {
 				order = append(order, text)
+				for _, c := range t.Columns {
+					if k := schema.NoteKey(c, t.Name, sd.doc.Metadata.Schema); common[k] {
+						usesOf[text] = append(usesOf[text], k)
+					}
+				}
 			}
 			byText[text] = append(byText[text], loc{sd.db.Name, schemaLabel(sd.doc.Metadata.Schema)})
 		}
@@ -496,17 +517,6 @@ func (bd *bundle) schemaBlocks() []block {
 	}
 	groupNum := map[string]int{}
 	var blocks []block
-	if len(commonList) > 0 {
-		blocks = append(blocks, block{commonNotesSection, fmt.Sprintf("These %s each appear on %d or more tables, so they are written once here "+
-			"and left out of each table's notes. A column with one of these names has this note unless its table gives another. "+
-			"\"{table}\" and \"{schema}\" stand for the table and schema the column is in.\n\n",
-			plural(len(commonList), "column note"), minCommonNote)})
-		var b strings.Builder
-		for _, k := range commonList {
-			b.WriteString("- " + k + "\n")
-		}
-		blocks = append(blocks, block{commonNotesSection, b.String() + "\n"})
-	}
 	for i, key := range groupOrder {
 		g := groups[key]
 		groupNum[key] = i + 1
@@ -518,16 +528,17 @@ func (bd *bundle) schemaBlocks() []block {
 				break
 			}
 		}
-		blocks = append(blocks, block{section, fmt.Sprintf("These %s are the same in each of: %s.%s\n\n",
+		blocks = append(blocks, block{section: section, text: fmt.Sprintf("These %s are the same in each of: %s.%s\n\n",
 			plural(len(g.tables), "table"), strings.Join(g.where, "; "), masked)})
 		for _, text := range g.tables {
-			blocks = append(blocks, block{section, "```text\n" + strings.TrimSuffix(text, "\n") + "\n```\n\n"})
+			blocks = append(blocks, block{section: section, text: "```text\n" + strings.TrimSuffix(text, "\n") + "\n```\n\n", notes: usesOf[text]})
 		}
 	}
 
 	for _, sd := range bd.schemas {
 		section := fmt.Sprintf("%s, Schema %s", sd.db.Name, schemaLabel(sd.doc.Metadata.Schema))
 		var own []string
+		var ownUses [][]string
 		shared := map[string][]string{} // group key to the names of this schema's tables it holds
 		for _, t := range sd.doc.Tables {
 			text := tableText(t, sd.doc.Metadata.Schema)
@@ -536,6 +547,7 @@ func (bd *bundle) schemaBlocks() []block {
 				continue
 			}
 			own = append(own, schema.TableTextSkipping(t, sd.doc.Metadata.Schema, common))
+			ownUses = append(ownUses, usesOf[text])
 		}
 		intro := fmt.Sprintf("Database %s (%s). %s.", sd.db.Name, sd.doc.Metadata.Engine, plural(len(sd.doc.Tables), "table"))
 		if len(shared) > 0 {
@@ -552,9 +564,9 @@ func (bd *bundle) schemaBlocks() []block {
 			}
 			intro += fmt.Sprintf(" %s listed below; the rest are in Shared Tables %s.", plural(len(own), "table"), strings.Join(refs, ", "))
 		}
-		blocks = append(blocks, block{section, intro + "\n\n"})
-		for _, text := range own {
-			blocks = append(blocks, block{section, "```text\n" + strings.TrimSuffix(text, "\n") + "\n```\n\n"})
+		blocks = append(blocks, block{section: section, text: intro + "\n\n"})
+		for i, text := range own {
+			blocks = append(blocks, block{section: section, text: "```text\n" + strings.TrimSuffix(text, "\n") + "\n```\n\n", notes: ownUses[i]})
 		}
 	}
 	return blocks
@@ -566,11 +578,41 @@ func (bd *bundle) buildSchemaText(budget int) {
 		return
 	}
 	parts, _ := pack(blocks, budget)
+
+	// Column notes that repeat across tables. With one schema file they open
+	// it; with several they get a file of their own that every part points
+	// to, since repeating them in each part would add about half again to
+	// the schema's size on a Metabase whose tables share generated notes.
+	seen := map[string]bool{}
+	var notes []string
+	for _, bl := range blocks {
+		for _, k := range bl.notes {
+			if !seen[k] {
+				seen[k] = true
+				notes = append(notes, k)
+			}
+		}
+	}
+	sort.Strings(notes)
+	head := func(i, n int) string {
+		return fmt.Sprintf("%s%s %s\n\n%s\n\n", partTitle("Database Schema", i, n),
+			schema.PrivacyNote, schema.Limitations, schema.TextFormatNote)
+	}
+	pointer := ""
+	if len(notes) > 0 && len(parts) > 1 {
+		name := bd.nextName("schema", "common-column-notes", "md")
+		pointer = fmt.Sprintf("Column notes that repeat across tables are written once in `%s`, not in each table. Read it alongside this file.\n\n", name)
+		bd.files = append(bd.files, outFile{name, commonNotesSection, "# Database Schema, " + commonNotesSection + "\n\n" +
+			schema.PrivacyNote + "\n\n" + commonNotesText(notes, false), "schema"})
+	}
 	for i, p := range parts {
 		name := bd.nextName("schema", rangeLabel(schemaOwners(p.sections)), "md")
-		head := fmt.Sprintf("%s%s %s\n\n%s\n\n", partTitle("Database Schema", i, len(parts)),
-			schema.PrivacyNote, schema.Limitations, schema.TextFormatNote)
-		bd.files = append(bd.files, outFile{name, schemaHolds(p.sections), head + p.body.String(), "schema"})
+		h, holds := head(i, len(parts))+pointer, p.sections
+		if len(notes) > 0 && len(parts) == 1 {
+			h += commonNotesText(notes, true)
+			holds = append([]string{commonNotesSection}, holds...)
+		}
+		bd.files = append(bd.files, outFile{name, schemaHolds(holds), h + p.body.String(), "schema"})
 	}
 }
 

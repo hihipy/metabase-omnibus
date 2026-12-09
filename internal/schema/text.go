@@ -19,7 +19,8 @@ import (
 const TextFormatNote = "Each table is a block: its name, then pk (primary key), rows (an estimate, when included), " +
 	"and \"hidden in Metabase\" when an admin hid it. Under it, fk lists foreign keys as column > table, " +
 	"naming the target column only when it differs and the target schema only when it is another one. " +
-	"cols lists columns in database order as name and type, marked (hidden) when an admin hid them."
+	"cols lists columns in database order as name and type, marked (hidden) when an admin hid them. " +
+	"about is the table's description, and notes lists column descriptions, one column per line."
 
 // TableText renders one table as a text block. own is the table's schema,
 // which foreign keys into the same schema leave out.
@@ -92,7 +93,7 @@ func TableTextSkipping(t Table, own string, skip map[string]bool) string {
 	}
 	b.WriteString("  cols " + strings.Join(cols, ", ") + "\n")
 	if len(notes) > 0 {
-		b.WriteString("  notes " + strings.Join(notes, "; ") + "\n")
+		b.WriteString("  notes\n    " + strings.Join(notes, "\n    ") + "\n")
 	}
 	return b.String()
 }

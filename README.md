@@ -304,7 +304,7 @@ orders  pk id
 
 A table with the same columns, types, and keys in two or more schemas, as happens when every study or client gets its own copy of the same database, is written once under **Shared Tables**, and each schema says which of its tables are there: by name when a group holds 10 or fewer of them, otherwise as a count. Tables that Metabase reports without a schema, as it does for its own Sample Database, are listed under `(no schema)`. A table that differs between schemas only where its notes name the schema still counts as the same.
 
-A column note that appears on three or more tables, such as the generated "an integer identifier for the related study" that some databases put on every table with a study column, is written once under **Common Column Notes** at the top of the schema, with `{table}` and `{schema}` standing in for the names, instead of in every table.
+A column note that appears on three or more tables, such as the generated "an integer identifier for the related study" that some databases put on every table with a study column, is written once under **Common Column Notes**, with `{table}` and `{schema}` standing in for the names, instead of in every table. When the schema fits in one file, they open it. When it splits, they get a file of their own, such as `04-schema-common-column-notes.md`, and every schema file says to read it alongside. Other column notes are one per line under their table.
 
 To get the schema in the JSON layout of [sql-x-ray](https://github.com/hihipy/sql-x-ray) instead, add `-schema-format json`. Those files hold a JSON array with one document per schema, and are larger.
 

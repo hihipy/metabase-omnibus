@@ -270,7 +270,7 @@ func TestIntegration(t *testing.T) {
 				t.Errorf("default export: %s contains %q", name, secret)
 			}
 		}
-		if strings.Contains(name, "-schema-") && !strings.Contains(body, "  about ") && !strings.Contains(body, "  notes ") &&
+		if strings.Contains(name, "-schema-") && !strings.Contains(body, "  about ") && !strings.Contains(body, "  notes\n") &&
 			!strings.Contains(body, "## Common Column Notes") {
 			t.Errorf("default export: %s carries no table or column descriptions", name)
 		}

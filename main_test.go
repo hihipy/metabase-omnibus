@@ -307,7 +307,7 @@ func TestSplitting(t *testing.T) {
 }
 
 func TestPack(t *testing.T) {
-	blocks := []block{{"A", "aaaa"}, {"A", "bbbb"}, {"B", "cccc"}}
+	blocks := []block{{section: "A", text: "aaaa"}, {section: "A", text: "bbbb"}, {section: "B", text: "cccc"}}
 	parts, owner := pack(blocks, 0)
 	if len(parts) != 1 || strings.Join(owner2s(owner), "") != "000" {
 		t.Errorf("budget 0: %d parts, owners %v", len(parts), owner)
@@ -437,23 +437,43 @@ func TestCommonColumnNotes(t *testing.T) {
 		{schema.Database{ID: 1, Name: "Study A"}, doc("s_a", table("site", "s_a", "site_name"), table("ig_ae", "s_a", "ae_term"))},
 		{schema.Database{ID: 2, Name: "Study B"}, doc("s_b", table("site", "s_b", "site_name"))},
 	}}
-	var all strings.Builder
-	for _, bl := range bd.schemaBlocks() {
-		all.WriteString("[" + bl.section + "] " + bl.text)
+	bd.buildSchemaText(0)
+	if len(bd.files) != 1 {
+		t.Fatalf("want one schema file without a budget, got %d", len(bd.files))
 	}
-	got := all.String()
+	got := bd.files[0].body
 	for _, want := range []string{
-		`[Common Column Notes] - study_id: The related Study. SQL column name: "{schema}"."{table}"."study_id"`,
-		`[Shared Tables, Group 1] These 1 table are the same in each of: Study A (s_a); Study B (s_b). "{schema}" stands for each one's schema.`,
+		"## Common Column Notes\n\nColumn notes that appear on 3 or more tables are written once here instead of in each table: 1 note.",
+		`- study_id: The related Study. SQL column name: "{schema}"."{table}"."study_id"`,
+		`These 1 table are the same in each of: Study A (s_a); Study B (s_b). "{schema}" stands for each one's schema.`,
 		`about Table "{schema}"."site"`,
-		`ig_ae`, `about Table "s_a"."ig_ae"`, "notes ae_term: Only on ig_ae",
+		`ig_ae`, `about Table "s_a"."ig_ae"`, "  notes\n    ae_term: Only on ig_ae\n",
 	} {
 		if !strings.Contains(got, want) {
-			t.Errorf("schema blocks are missing %q:\n%s", want, got)
+			t.Errorf("schema is missing %q:\n%s", want, got)
 		}
 	}
 	if strings.Count(got, "The related Study") != 1 {
 		t.Errorf("the common note is written more than once:\n%s", got)
+	}
+	if !strings.HasPrefix(bd.files[0].holds, "Common Column Notes; ") {
+		t.Errorf("holds = %q", bd.files[0].holds)
+	}
+
+	// Split into the smallest parts: the notes get a file of their own, first,
+	// and every part points to it instead of repeating them.
+	bd.files, bd.num = nil, 0
+	bd.buildSchemaText(1)
+	if len(bd.files) < 3 || bd.files[0].name != "01-schema-common-column-notes.md" {
+		t.Fatalf("want the notes file first, then parts; got %d files, first %q", len(bd.files), bd.files[0].name)
+	}
+	if !strings.Contains(bd.files[0].body, "- study_id: The related Study") {
+		t.Errorf("the notes file is missing the note:\n%s", bd.files[0].body)
+	}
+	for _, f := range bd.files[1:] {
+		if strings.Contains(f.body, "The related Study") || !strings.Contains(f.body, "`01-schema-common-column-notes.md`") {
+			t.Errorf("%s should point to the notes file, not repeat it:\n%s", f.name, f.body)
+		}
 	}
 }
 

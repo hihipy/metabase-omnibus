@@ -137,7 +137,7 @@ func TestTableTextOptIns(t *testing.T) {
 			t.Errorf("TableText is missing %q:\n%s", want, got)
 		}
 	}
-	if got := TableText(d.Tables[0], "PUBLIC"); !strings.Contains(got, "  about CANARY_DESCRIPTION\n") || !strings.Contains(got, "  notes TOTAL: CANARY_DESCRIPTION\n") {
+	if got := TableText(d.Tables[0], "PUBLIC"); !strings.Contains(got, "  about CANARY_DESCRIPTION\n") || !strings.Contains(got, "  notes\n    TOTAL: CANARY_DESCRIPTION\n") {
 		t.Errorf("descriptions were asked for and left out:\n%s", got)
 	}
 }
