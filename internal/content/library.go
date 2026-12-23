@@ -57,10 +57,11 @@ type library struct {
 	cardDefs     map[int][]string // card ID to the segments, metrics, and measures it uses
 }
 
+// MBQL 5 puts an options object between the clause name and the ID.
 var defRefRe = map[string]*regexp.Regexp{
-	"segment":       regexp.MustCompile(`\["segment",\s*(\d+)`),
-	"legacy metric": regexp.MustCompile(`\["metric",\s*(\d+)`),
-	"measure":       regexp.MustCompile(`\["measure",\s*(\d+)`),
+	"segment":       regexp.MustCompile(`\["segment",\s*(?:\{[^{}]*\},\s*)?(\d+)`),
+	"legacy metric": regexp.MustCompile(`\["metric",\s*(?:\{[^{}]*\},\s*)?(\d+)`),
+	"measure":       regexp.MustCompile(`\["measure",\s*(?:\{[^{}]*\},\s*)?(\d+)`),
 }
 
 // library reads every kind of shared definition, then records which cards
