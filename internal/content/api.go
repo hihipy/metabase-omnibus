@@ -13,6 +13,7 @@ package content
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 )
 
@@ -110,11 +111,41 @@ type apiTag struct {
 	WidgetType  string          `json:"widget-type"`
 	Required    bool            `json:"required"`
 	Dimension   json.RawMessage `json:"dimension"`
+	FieldID     *int            `json:"field-id"` // replaces dimension from Metabase 0.66
+}
+
+// apiTags holds a query's template tags by name. The classic query shape
+// sends them as a map; MBQL 5, the only shape Metabase 0.66 returns, sends a list.
+type apiTags map[string]apiTag
+
+func (t *apiTags) UnmarshalJSON(b []byte) error {
+	byName := map[string]apiTag{}
+	if len(b) > 0 && b[0] == '[' {
+		var list []apiTag
+		if err := json.Unmarshal(b, &list); err != nil {
+			return err
+		}
+		for _, tag := range list {
+			byName[tag.Name] = tag
+		}
+	} else if err := json.Unmarshal(b, &byName); err != nil {
+		return err
+	}
+	// Keep one form for the column a filter points at, so the rest of the
+	// export reads the same whichever version answered.
+	for name, tag := range byName {
+		if tag.FieldID != nil && len(tag.Dimension) == 0 {
+			tag.Dimension = json.RawMessage(fmt.Sprintf(`["field",%d,null]`, *tag.FieldID))
+			byName[name] = tag
+		}
+	}
+	*t = byName
+	return nil
 }
 
 type apiNative struct {
-	Query        string            `json:"query"`
-	TemplateTags map[string]apiTag `json:"template-tags"`
+	Query        string  `json:"query"`
+	TemplateTags apiTags `json:"template-tags"`
 }
 
 type apiQuery struct {
@@ -125,9 +156,9 @@ type apiQuery struct {
 }
 
 type apiStage struct {
-	LibType      string            `json:"lib/type"`
-	Native       string            `json:"native"`
-	TemplateTags map[string]apiTag `json:"template-tags"`
+	LibType      string  `json:"lib/type"`
+	Native       string  `json:"native"`
+	TemplateTags apiTags `json:"template-tags"`
 }
 
 type apiDashboard struct {
