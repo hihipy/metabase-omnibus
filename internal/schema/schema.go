@@ -47,7 +47,8 @@ type apiTable struct {
 	Schema            string     `json:"schema"`
 	Name              string     `json:"name"`
 	Description       *string    `json:"description"`
-	VisibilityType    *string    `json:"visibility_type"`
+	VisibilityType    *string    `json:"visibility_type"` // dropped in Metabase 0.66
+	DataLayer         string     `json:"data_layer"`      // "hidden" replaces it
 	EstimatedRowCount *int64     `json:"estimated_row_count"`
 	Fields            []apiField `json:"fields"`
 }
@@ -103,6 +104,10 @@ type Metadata struct {
 // FetchMetadata reads one database's tables and columns from Metabase.
 func FetchMetadata(ctx context.Context, c *metabase.Client, db Database, includeHidden bool) (*Metadata, error) {
 	q := url.Values{"include_hidden": {strconv.FormatBool(includeHidden)}}
+	if includeHidden {
+		// Metabase 0.66 leaves out "Do not include" columns unless asked.
+		q.Set("include_sensitive_fields", "true")
+	}
 	var meta apiMetadata
 	if err := c.Get(ctx, fmt.Sprintf("/api/database/%d/metadata", db.ID), q, &meta); err != nil {
 		return nil, err
@@ -259,7 +264,7 @@ func Build(m *Metadata, schemaName string, opt Options) Doc {
 		}
 		tbl := Table{
 			Name:   t.Name,
-			Hidden: t.VisibilityType != nil && *t.VisibilityType != "",
+			Hidden: (t.VisibilityType != nil && *t.VisibilityType != "") || t.DataLayer == "hidden",
 		}
 		if opt.RowCounts {
 			tbl.RowCountEstimate = t.EstimatedRowCount

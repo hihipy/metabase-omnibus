@@ -289,8 +289,8 @@ func (x *exporter) fetchDashboard(it apiListItem) (dash, error) {
 
 func (x *exporter) fetchCard(it apiListItem) (card, error) {
 	var raw json.RawMessage
-	// legacy-mbql keeps the query in the classic shape on Metabase 0.57 and
-	// later; older versions ignore it.
+	// legacy-mbql keeps the query in the classic shape on Metabase 0.57 to
+	// 0.65. Older versions ignore it, and 0.66 and later always send MBQL 5.
 	if err := x.c.Get(x.ctx, fmt.Sprintf("/api/card/%d", it.ID), url.Values{"legacy-mbql": {"true"}}, &raw); err != nil {
 		return card{}, err
 	}
@@ -541,7 +541,9 @@ func label(kind string, id int) string {
 	return "Q" + strconv.Itoa(id)
 }
 
-var cardRefRe = regexp.MustCompile(`card__(\d+)`)
+// cardRefRe finds the saved questions a query builds on: "card__5" in the
+// classic shape, "source-card": 5 in MBQL 5.
+var cardRefRe = regexp.MustCompile(`card__(\d+)|"source-card":\s*(\d+)`)
 
 // nativeSQL reads native SQL and template tags from either query shape.
 func nativeSQL(raw json.RawMessage) (string, map[string]apiTag) {
@@ -580,7 +582,8 @@ func (cd *card) fillQuery() {
 	}
 	sort.Slice(cd.tags, func(i, j int) bool { return cd.tags[i].Name < cd.tags[j].Name })
 	for _, m := range cardRefRe.FindAllStringSubmatch(string(cd.DatasetQuery), -1) {
-		if id, err := strconv.Atoi(m[1]); err == nil && id != cd.ID {
+		// Only one of the two groups matches, so joining them gives the ID.
+		if id, err := strconv.Atoi(m[1] + m[2]); err == nil && id != cd.ID {
 			cd.cardDeps = appendUniqueInt(cd.cardDeps, id)
 		}
 	}
